@@ -6,7 +6,7 @@ export default defineConfig({
   manifest: {
     name: "ClipSnipe",
     description: "Filter images with the power of CLIP embeddings!",
-    permissions: ['storage']
+    permissions: ['storage', 'tabs']
   },
   modules: ['@wxt-dev/module-react'],
   srcDir: 'src',

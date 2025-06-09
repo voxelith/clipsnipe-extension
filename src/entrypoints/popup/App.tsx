@@ -12,7 +12,7 @@ export default function App() {
   const [newCollection, setNewCollection] = useState<CollectionCreate | null>(null);
   const isCreating = newCollection !== null;
 
-  const handleCreateCollection = () => {
+  const handleCreateCollection = async () => {
     if (newCollection !== null) {
       sendMessage("createCollection", newCollection);
     }
@@ -24,7 +24,7 @@ export default function App() {
       <div className='p-2 h-80 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-none [&::-webkit-scrollbar-thumb]:rounded-xs [&::-webkit-scrollbar-thumb]:bg-stone-500'>
         <ul className='space-y-2'>
           {collections.map((collection, index) => (
-            <CollectionCard name={collection.metadata.name || ""} key={index} />
+            <CollectionCard collection={collection} key={index} />
           ))
           }
           {

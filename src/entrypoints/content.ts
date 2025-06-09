@@ -1,4 +1,4 @@
-import { sendMessage } from "@/utils/messaging";
+import { sendMessage, onMessage } from "@/utils/messaging";
 
 function findImages(elements: HTMLCollection): [HTMLImageElement[], HTMLElement[]] {
   const images: HTMLImageElement[] = [];
@@ -66,5 +66,37 @@ export default defineContentScript({
       subtree: true
     });
 
+    let pickerBgElement: HTMLDivElement | null = null;
+    let pickerElement: HTMLDivElement | null = null;
+
+    onMessage("handleElementPick", async message => {
+      console.log("Pick time!");
+      if (pickerElement === null) {
+        pickerBgElement = document.createElement("div");
+        pickerBgElement.className = "csnipe-picker-background";
+
+        pickerElement = document.createElement("div");
+        pickerElement.className = "csnipe-picker";
+
+        pickerBgElement.appendChild(pickerElement);
+        document.body.prepend(pickerBgElement);
+
+        console.log(pickerBgElement);
+      }
+
+      const collectionId = message.data;
+
+      const handleMouseOver = (event: MouseEvent) => {
+        if (pickerElement !== null) {
+
+        }
+      }
+
+      document.addEventListener("mousemove", handleMouseOver);
+      document.addEventListener("click", (event: MouseEvent) => {
+        document.removeEventListener("mousemove", handleMouseOver);
+      });
+      return true;
+    });
   }
 });

@@ -20,6 +20,9 @@ interface ProtocolMap {
 
   // Background events
   handleCollectionsUpdated(collection: CollectionSlim[]): void;
+
+  // Content queries
+  handleElementPick(collection_id: string): boolean;
 }
 
 export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

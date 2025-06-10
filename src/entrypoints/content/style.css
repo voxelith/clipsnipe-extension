@@ -1,7 +1,10 @@
-.csnipe-picker-bg {
+@import "@/assets/tailwind.css";
 
+.csnipe-picker-bg {
+  @apply fixed inset-0 bg-black/50 cursor-crosshair;
+  z-index: 1000;
 }
 
 .csnipe-picker {
-
+  @apply relative bg-emerald-500/50 border-2 border-dashed border-green-300 pointer-events-none;
 }

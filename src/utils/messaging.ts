@@ -14,15 +14,16 @@ interface ProtocolMap {
   updateCollection(id: string, collection: CollectionUpdate): CollectionSlim;
   deleteCollection(id: string): void;
 
-  createImageEmbedding(collection_id: string, uri: string): Embedding;
-  createPromptEmbedding(collection_id: string, text: string): Embedding;
+  createImageEmbedding(data: { collectionId: string, uri: string }): Embedding;
+  createPromptEmbedding(data: { collectionId: string, text: string }): Embedding;
   deleteEmbedding(id: string): void;
 
   // Background events
   handleCollectionsUpdated(collection: CollectionSlim[]): void;
+  handleScoresUpdated(imageScores: ImageScore[]): void;
 
   // Content queries
-  handleElementPick(collection_id: string): boolean;
+  handleElementPick(collectionId: string): boolean;
 }
 
 export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

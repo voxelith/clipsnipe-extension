@@ -18,3 +18,22 @@ export interface Embedding {
   collection_id: string;
 }
 
+export interface CompareCollectionsItem {
+  collection_id: string;
+  score: number;
+}
+
+export interface CompareCollectionsResult {
+  images: Array<Array<CompareCollectionsItem> | null>;
+  prompts: Array<Array<CompareCollectionsItem>>;
+}
+
+export interface ImageScore {
+  collectionId: string;
+  score: number;
+}
+
+export interface ImageScores {
+  uri: string;
+  scores: ImageScore[];
+}

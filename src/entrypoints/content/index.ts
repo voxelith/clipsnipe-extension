@@ -1,6 +1,13 @@
 import { sendMessage, onMessage } from "@/utils/messaging";
+import "./style.css";
 
-function findImages(elements: HTMLCollection): [HTMLImageElement[], HTMLElement[]] {
+interface PickerContext {
+  highlightEl: HTMLDivElement;
+  backgroundEl: HTMLDivElement;
+  collectionId: string;
+}
+
+function findImages(elements: HTMLCollection | Element[]): [HTMLImageElement[], HTMLElement[]] {
   const images: HTMLImageElement[] = [];
   const bgImages: HTMLElement[] = [];
 
@@ -13,6 +20,12 @@ function findImages(elements: HTMLCollection): [HTMLImageElement[], HTMLElement[
     }
   });
   return [images, bgImages];
+}
+
+function extractBackgroundImageUrl(el: HTMLElement): string {
+  const style = window.getComputedStyle(el, null);
+  const url = style.backgroundImage.slice(4, -1).replace(/"/g, "");
+  return url;
 }
 
 export default defineContentScript({
@@ -29,13 +42,12 @@ export default defineContentScript({
     };
 
     const handleBgImagesFound = async (elements: HTMLElement[]) => {
-      if (elements.length == 0) return;
-      const urls = elements.map(el => {
-        const style = window.getComputedStyle(el, null);
-        const url = style.backgroundImage.slice(4, -1).replace(/"/g, "");
-        return url;
-      });
-      await sendMessage('handleImagesFound', urls);
+      const urls = elements.map(extractBackgroundImageUrl);
+      const filteredUrls = urls.filter(url => (
+        url.startsWith("http:") || url.startsWith("https:") || url.startsWith("data:")
+      ))
+      if (filteredUrls.length == 0) return;
+      await sendMessage('handleImagesFound', filteredUrls);
       //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
 
@@ -66,36 +78,54 @@ export default defineContentScript({
       subtree: true
     });
 
-    let pickerBgElement: HTMLDivElement | null = null;
-    let pickerElement: HTMLDivElement | null = null;
+    let pickerContext: PickerContext | null = null;
 
     onMessage("handleElementPick", async message => {
-      console.log("Pick time!");
-      if (pickerElement === null) {
-        pickerBgElement = document.createElement("div");
-        pickerBgElement.className = "csnipe-picker-background";
-
-        pickerElement = document.createElement("div");
-        pickerElement.className = "csnipe-picker";
-
-        pickerBgElement.appendChild(pickerElement);
-        document.body.prepend(pickerBgElement);
-
-        console.log(pickerBgElement);
+      const handleMouseOver = (event: MouseEvent) => {
+        const el = document.elementsFromPoint(event.clientX, event.clientY)[1];
+        if (el === undefined) return;
+        if (pickerContext === null) return;
+        const { highlightEl } = pickerContext;
+        const rect = el.getBoundingClientRect();
+        highlightEl.style.top = `${rect.top.toString()}px`;
+        highlightEl.style.left = `${rect.left.toString()}px`;
+        highlightEl.style.width = `${rect.width.toString()}px`;
+        highlightEl.style.height = `${rect.height.toString()}px`;
       }
 
       const collectionId = message.data;
+      if (pickerContext === null) {
+        const backgroundEl = document.createElement("div");
+        backgroundEl.className = "csnipe-picker-bg";
 
-      const handleMouseOver = (event: MouseEvent) => {
-        if (pickerElement !== null) {
+        const highlightEl = document.createElement("div");
+        highlightEl.className = "csnipe-picker";
 
-        }
+        backgroundEl.appendChild(highlightEl);
+        document.body.prepend(backgroundEl);
+
+        pickerContext = { highlightEl, backgroundEl, collectionId };
+
+        backgroundEl.addEventListener("mousemove", handleMouseOver);
+        backgroundEl.addEventListener("click", (event: MouseEvent) => {
+          const elements = document.elementsFromPoint(event.clientX, event.clientY).slice(1);
+
+          const [images, bgImages] = findImages(elements);
+          if (images[0] !== undefined) {
+            sendMessage("createImageEmbedding", { collectionId, uri: images[0].src });
+          } else if (bgImages[0] !== undefined) {
+            const uri = extractBackgroundImageUrl(bgImages[0]);
+            sendMessage("createImageEmbedding", { collectionId, uri })
+          }
+
+          // Clean up everything
+          backgroundEl.removeEventListener("mousemove", handleMouseOver);
+          pickerContext?.backgroundEl.remove();
+          pickerContext = null;
+        }, { once: true });
       }
 
-      document.addEventListener("mousemove", handleMouseOver);
-      document.addEventListener("click", (event: MouseEvent) => {
-        document.removeEventListener("mousemove", handleMouseOver);
-      });
+
       return true;
     });
   }

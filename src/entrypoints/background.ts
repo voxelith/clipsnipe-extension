@@ -1,5 +1,7 @@
 import { CollectionCreate, CollectionSlim, CompareCollectionsResult, Embedding, ImageScore, Settings } from "@/utils/types";
 import axios from "axios";
+import { sendMessage } from "@/utils/messaging";
+import { db } from "@/utils/db";
 
 const defaultSettings: Settings = {
   serverUrl: "http://localhost:8000"
@@ -9,41 +11,51 @@ let axiosInstance = axios.create({
   baseURL: defaultSettings.serverUrl
 })
 
-interface ImageScores {
-  scores: Map<string, number>
+interface CollectionScore {
+  collection_id: string;
+  score: number;
 }
 
 export default defineBackground(() => {
-  const imageMap = new Map<string, ImageScores>();
+  const imageMap = new Map<string, {}>();
 
   const processImages = async (imageUrls: string[], collectionIds: string[]) => {
-    const response = await axiosInstance.post("/compare", { images: imageUrls, collection_ids: collectionIds, prompts: [] });
-    const data = response.data as CompareCollectionsResult;
-    const updatedImages: ImageScores[] = data.images.map((imageScores, index) => {
-      if (imageScores === null) return;
-      const imageUrl = imageUrls[index];
-      // Get the image entry in the map, else create one
-      const imageEntry = imageMap.get(imageUrl) || { scores: new Map([]) };
-      imageScores.forEach((score) => {
-        // Update the entry for the url + collection_id
-        imageEntry.scores.set(score.collection_id, score.score);
-      });
-      imageMap.set(imageUrl, imageEntry);
-      return {
-        uri: imageUrl, scores: Array.prototype.map.call(imageScores.entries(),
-          ([collectionId, score]) => ({ collectionId, score })
-        )
-      };
-    });
+    const response = await axiosInstance.post("/compare/images", { images: imageUrls, collection_ids: collectionIds });
+    const data = response.data as Array<Array<CompareCollectionsItem> | null>;
 
-    console.log("Updated image scores: ", updatedImages);
-    sendMessage("handleScoresUpdated", updatedImages);
+    let index = 0;
+    for (const imageScoreArray of data) {
+      if (imageScoreArray === null) return;
+      const url = imageUrls[index];
+      for (const item of imageScoreArray) {
+        await db.scores.put({ url, collection_id: item.collection_id, score: item.score });
+      }
+      index++;
+    }
+
+    const updatedImageUrls = data
+      .filter(imageScores => imageScores !== null)
+      .map((_, index) => imageUrls[index]);
+
+    const tabs = await browser.tabs.query({ active: true });
+    tabs.forEach(tab => {
+      if (tab.id === undefined) return;
+      sendMessage("handleScoresUpdated", updatedImageUrls, tab.id);
+    })
+
+    // console.log(await db.scores.where("url").anyOf(updatedImageUrls).toArray());
   }
+
+  onMessage("getScores", async message => {
+    const url = message.data;
+    const scores = await db.scores.where("url").equals(url).toArray();
+    return scores;
+  });
 
   onMessage("handleImagesFound", async message => {
     const newImages = message.data.filter(url => {
       if (!imageMap.has(url)) {
-        imageMap.set(url, { scores: new Map([]) });
+        imageMap.set(url, {});
         return true;
       }
     });
@@ -51,7 +63,7 @@ export default defineBackground(() => {
     const response = await axiosInstance.get("/collections");
     const collections = response.data as CollectionSlim[];
 
-    if (newImages.length) console.log("Images found: ", newImages);
+    if (newImages.length == 0) return;
     processImages(newImages, collections.map(c => c.id));
   });
 

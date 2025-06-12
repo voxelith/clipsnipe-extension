@@ -22,9 +22,7 @@ export default function CollectionCard({ collection }: CollectionCardProps) {
         className='p-1.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity'
         onClick={async () => {
           const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-          console.log(tab.id);
           await sendMessage("handleElementPick", collection.id, tab.id);
-          console.log("Element Picked.");
         }}
       >
         <EyeDropperIcon className='size-4' />

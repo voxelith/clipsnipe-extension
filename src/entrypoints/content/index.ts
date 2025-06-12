@@ -1,5 +1,7 @@
 import { sendMessage, onMessage } from "@/utils/messaging";
+import { db } from "@/utils/db";
 import "./style.css";
+import { max, maxBy, some } from "lodash";
 
 interface PickerContext {
   highlightEl: HTMLDivElement;
@@ -34,39 +36,71 @@ export default defineContentScript({
   main() {
     console.info('Content script loaded.');
 
+    const imageElements = new Map<string, Set<HTMLElement>>();
+    const threshold = 0.7;
+
     const handleImagesFound = async (elements: HTMLImageElement[]) => {
-      if (elements.length == 0) return;
-      const urls = elements.map(el => el.src);
+      if (elements.length == 0) return [];
+      const urls = elements.map(el => {
+        const url = el.src;
+        const urlElementSet = imageElements.get(url) || new Set();
+        urlElementSet.add(el);
+        imageElements.set(url, urlElementSet);
+        return url;
+      });
       await sendMessage('handleImagesFound', urls);
+      return urls;
       //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
 
     const handleBgImagesFound = async (elements: HTMLElement[]) => {
-      const urls = elements.map(extractBackgroundImageUrl);
+      const urls = elements.map(el => {
+        const url = extractBackgroundImageUrl(el);
+        const urlElementSet = imageElements.get(url) || new Set();
+        urlElementSet.add(el);
+        imageElements.set(url, urlElementSet);
+        return url;
+      });
       const filteredUrls = urls.filter(url => (
         url.startsWith("http:") || url.startsWith("https:") || url.startsWith("data:")
       ))
-      if (filteredUrls.length == 0) return;
+      if (filteredUrls.length == 0) return [];
       await sendMessage('handleImagesFound', filteredUrls);
+      return filteredUrls;
       //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
 
+    const hideAboveThreshold = async (urls: string[], threshold = 0.7) => {
+      for (const url of urls) {
+        const scores = await sendMessage("getScores", url);
+        const isBlocked = some(scores, item => item.score >= threshold);
+        if (isBlocked) {
+          const elementSet = imageElements.get(url);
+          if (elementSet !== undefined) {
+            elementSet.forEach(el => {
+              el.classList.add("csnipe-blocked");
+            })
+          }
+        }
+      }
+    }
+
     const initialImages: HTMLImageElement[] = [].slice.call(document.images);
-    handleImagesFound(initialImages);
+    handleImagesFound(initialImages).then(urls => hideAboveThreshold(urls));
 
     const elements = document.body.getElementsByTagName("*");
     const [images, bgImages] = findImages(elements);
 
-    handleImagesFound(images);
-    handleBgImagesFound(bgImages);
+    handleImagesFound(images).then(urls => hideAboveThreshold(urls));
+    handleBgImagesFound(bgImages).then(urls => hideAboveThreshold(urls));
 
     const imageObserver = new MutationObserver((mutationList) => {
       Array.prototype.forEach.call(mutationList, mutation => {
         if (mutation.type == 'childList') {
           if (mutation.target instanceof HTMLElement) {
             const [images, bgImages] = findImages(mutation.target.children);
-            handleImagesFound(images);
-            handleBgImagesFound(bgImages);
+            handleImagesFound(images).then(urls => hideAboveThreshold(urls));
+            handleBgImagesFound(bgImages).then(urls => hideAboveThreshold(urls));
           }
         }
       });
@@ -127,6 +161,11 @@ export default defineContentScript({
 
 
       return true;
+    });
+
+    onMessage("handleScoresUpdated", async message => {
+      const urls = message.data;
+      hideAboveThreshold(urls);
     });
   }
 });

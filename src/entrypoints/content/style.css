@@ -8,3 +8,7 @@
 .csnipe-picker {
   @apply relative bg-emerald-500/50 border-2 border-dashed border-green-300 pointer-events-none;
 }
+
+.csnipe-blocked {
+  @apply blur-lg;
+}

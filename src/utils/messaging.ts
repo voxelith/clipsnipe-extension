@@ -18,9 +18,12 @@ interface ProtocolMap {
   createPromptEmbedding(data: { collectionId: string, text: string }): Embedding;
   deleteEmbedding(id: string): void;
 
+  // Background CRUD
+  getScores(url: string): ImageCollectionScore[];
+
   // Background events
   handleCollectionsUpdated(collection: CollectionSlim[]): void;
-  handleScoresUpdated(imageScores: ImageScore[]): void;
+  handleScoresUpdated(imageUrls: string[]): void;
 
   // Content queries
   handleElementPick(collectionId: string): boolean;

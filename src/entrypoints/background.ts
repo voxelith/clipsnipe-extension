@@ -1,7 +1,8 @@
-import { CollectionCreate, CollectionSlim, CompareCollectionsResult, Embedding, ImageScore, Settings } from "@/utils/types";
+import { CollectionSlim, Embedding, Settings } from "@/utils/types";
 import axios from "axios";
 import { sendMessage } from "@/utils/messaging";
 import { db } from "@/utils/db";
+import { difference } from "lodash";
 
 const defaultSettings: Settings = {
   serverUrl: "http://localhost:8000"
@@ -17,8 +18,7 @@ interface CollectionScore {
 }
 
 export default defineBackground(() => {
-  const imageMap = new Map<string, {}>();
-
+  let imageQueue: string[] = [];
   const processImages = async (imageUrls: string[], collectionIds: string[]) => {
     const response = await axiosInstance.post("/compare/images", { images: imageUrls, collection_ids: collectionIds });
     const data = response.data as Array<Array<CompareCollectionsItem> | null>;
@@ -46,6 +46,17 @@ export default defineBackground(() => {
     // console.log(await db.scores.where("url").anyOf(updatedImageUrls).toArray());
   }
 
+  const getCollections = async () => {
+    const existingCollections = await db.collections.toArray();
+    if (existingCollections.length > 0) return existingCollections;
+
+    const response = await axiosInstance.get("/collections");
+    const collections = response.data as CollectionSlim[];
+    await db.collections.bulkAdd(collections);
+
+    return collections;
+  }
+
   onMessage("getScores", async message => {
     const url = message.data;
     const scores = await db.scores.where("url").equals(url).toArray();
@@ -53,18 +64,15 @@ export default defineBackground(() => {
   });
 
   onMessage("handleImagesFound", async message => {
-    const newImages = message.data.filter(url => {
-      if (!imageMap.has(url)) {
-        imageMap.set(url, {});
-        return true;
-      }
-    });
+    const urls = message.data;
+    const scoreRecords = await db.scores.where("url").anyOf(urls).toArray();
+    const newImageUrls = difference(urls, scoreRecords.map(item => item.url));
 
-    const response = await axiosInstance.get("/collections");
-    const collections = response.data as CollectionSlim[];
+    // const collections = await getCollections();
+    newImageUrls.forEach(url => imageQueue.push(url));
 
-    if (newImages.length == 0) return;
-    processImages(newImages, collections.map(c => c.id));
+    //if (newImageUrls.length == 0) return;
+    // processImages(newImageUrls, collections.map(c => c.id));
   });
 
   onMessage("updateSettings", async message => {
@@ -86,11 +94,18 @@ export default defineBackground(() => {
     return { ...defaultSettings, ...settings };
   });
 
-  // API Access
-  onMessage("getCollections", async () => {
+  onMessage("refreshCollections", async () => {
+    await db.collections.clear();
+
     const response = await axiosInstance.get("/collections");
-    return response.data as CollectionSlim[];
+    const collections = response.data as CollectionSlim[];
+    await db.collections.bulkAdd(collections);
+
+    return collections;
   })
+
+  // API Access
+  onMessage("getCollections", getCollections);
 
   onMessage("createCollection", async message => {
     const response = await axiosInstance.post("/collection", message.data);
@@ -112,4 +127,12 @@ export default defineBackground(() => {
     });
     return response.data as Embedding;
   })
+
+  setInterval(async () => {
+    const collections = await getCollections();
+    if (imageQueue.length == 0) return;
+
+    processImages(imageQueue, collections.map(c => c.id));
+    imageQueue = [];
+  }, 500);
 });

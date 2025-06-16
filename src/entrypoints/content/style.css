@@ -12,3 +12,7 @@
 .csnipe-blocked {
   @apply blur-lg;
 }
+
+.csnipe-unknown {
+  @apply blur-lg;
+}

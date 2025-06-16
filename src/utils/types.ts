@@ -2,7 +2,7 @@ export interface Settings {
   serverUrl: string;
 }
 
-export interface Collection {
+export interface CollectionFull {
   id: string;
   type: "mean" | "min" | "max";
   metadata: any;

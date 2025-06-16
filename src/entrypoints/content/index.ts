@@ -39,33 +39,36 @@ export default defineContentScript({
     const imageElements = new Map<string, Set<HTMLElement>>();
     const threshold = 0.7;
 
+    const updateImageElements = (url: string, el: HTMLElement) => {
+      const urlElementSet = imageElements.get(url) || new Set();
+      urlElementSet.add(el);
+      imageElements.set(url, urlElementSet);
+    }
+
     const handleImagesFound = async (elements: HTMLImageElement[]) => {
       if (elements.length == 0) return [];
       const urls = elements.map(el => {
         const url = el.src;
-        const urlElementSet = imageElements.get(url) || new Set();
-        urlElementSet.add(el);
-        imageElements.set(url, urlElementSet);
+        updateImageElements(url, el);
         return url;
       });
-      await sendMessage('handleImagesFound', urls);
+      elements.forEach(el => el.classList.add("csnipe-unknown"));
+      sendMessage('handleImagesFound', urls);
       return urls;
-      //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
 
     const handleBgImagesFound = async (elements: HTMLElement[]) => {
       const urls = elements.map(el => {
         const url = extractBackgroundImageUrl(el);
-        const urlElementSet = imageElements.get(url) || new Set();
-        urlElementSet.add(el);
-        imageElements.set(url, urlElementSet);
+        updateImageElements(url, el);
         return url;
       });
       const filteredUrls = urls.filter(url => (
         url.startsWith("http:") || url.startsWith("https:") || url.startsWith("data:")
       ))
       if (filteredUrls.length == 0) return [];
-      await sendMessage('handleImagesFound', filteredUrls);
+      elements.forEach(el => el.classList.add("csnipe-unknown"));
+      sendMessage('handleImagesFound', filteredUrls);
       return filteredUrls;
       //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
@@ -73,12 +76,19 @@ export default defineContentScript({
     const hideAboveThreshold = async (urls: string[], threshold = 0.7) => {
       for (const url of urls) {
         const scores = await sendMessage("getScores", url);
+        if (scores.length == 0) return;
         const isBlocked = some(scores, item => item.score >= threshold);
-        if (isBlocked) {
-          const elementSet = imageElements.get(url);
-          if (elementSet !== undefined) {
+        const elementSet = imageElements.get(url);
+        if (elementSet !== undefined) {
+          if (isBlocked) {
             elementSet.forEach(el => {
+              el.classList.remove("csnipe-unknown");
               el.classList.add("csnipe-blocked");
+            })
+          } else {
+            elementSet.forEach(el => {
+              el.classList.remove("csnipe-unknown");
+              el.classList.add("csnipe-allowed");
             })
           }
         }

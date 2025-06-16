@@ -6,14 +6,20 @@ interface ImageCollectionScore {
   score: number;
 }
 
+interface Collection {
+  id: string;
+  metadata: any;
+}
 const db = new Dexie('ClipSnipeDatabase') as Dexie & {
-  scores: Table<ImageCollectionScore, 'id'>
+  scores: Table<ImageCollectionScore, 'id'>,
+  collections: Table<Collection, 'id'>
 };
 
 // Schema declaration:
 db.version(1).stores({
-  scores: '[url+collection_id], score'
+  scores: '[url+collection_id], score',
+  collections: '&id'
 });
 
-export type { ImageCollectionScore };
+export type { ImageCollectionScore, Collection };
 export { db };

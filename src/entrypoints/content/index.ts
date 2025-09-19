@@ -50,6 +50,7 @@ export default defineContentScript({
       const urls = elements.map(el => {
         const url = el.src;
         updateImageElements(url, el);
+        //prerenderImage(el);
         return url;
       });
       elements.forEach(el => el.classList.add("csnipe-unknown"));
@@ -72,6 +73,27 @@ export default defineContentScript({
       return filteredUrls;
       //elements.forEach(el => el.style.filter = 'blur(15px)');
     };
+
+    const maxPixels = 256 * 256;
+    const canvas = document.createElement("canvas");
+    const imageCtx = canvas.getContext("2d");
+
+    const prerenderImage = (el: HTMLElement) => {
+      if (el instanceof HTMLImageElement) {
+        const nPixels = el.naturalWidth * el.naturalHeight;
+        const scale = Math.sqrt(Math.min(maxPixels / nPixels, 1));
+        const width = Math.floor(el.naturalWidth * scale);
+        const height = Math.floor(el.naturalHeight * scale);
+
+        canvas.width = width;
+        canvas.height = height;
+        imageCtx?.clearRect(0, 0, width, height);
+        imageCtx?.drawImage(el, 0, 0, el.naturalWidth, el.naturalHeight, 0, 0, width, height);
+
+        const imageUrl = canvas.toDataURL("image/png");
+        console.log(imageUrl);
+      }
+    }
 
     const hideAboveThreshold = async (urls: string[], threshold = 0.7) => {
       for (const url of urls) {

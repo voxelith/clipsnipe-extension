@@ -134,5 +134,11 @@ export default defineBackground(() => {
 
     processImages(imageQueue, collections.map(c => c.id));
     imageQueue = [];
-  }, 500);
+  }, 250);
+
+  browser.webRequest.onBeforeRequest.addListener((details) => {
+    if (details.type !== "image") return;
+    imageQueue.push(details.url);
+    return undefined;
+  }, { urls: ["<all_urls>"] });
 });

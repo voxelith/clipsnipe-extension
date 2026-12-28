@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionType } from './types';
-import { buildGroups, matchesGroups, similarity, splitIntoGroups } from './scoring';
+import { buildMatcher, isHidden, similarity, splitIntoGroups } from './scoring';
 
 const thresholds = { imageThreshold: 0.7, textThreshold: 0.25 };
 
@@ -11,7 +11,7 @@ const cos = (degrees: number) => at(degrees)[0];
 const examples = (kind: 'image' | 'text', ...angles: number[]) =>
   angles.map(angle => ({ id: `${kind}${angle}`, kind, vector: at(angle) }));
 const matches = (type: CollectionType, items: ReturnType<typeof examples>, angle: number, options = {}) =>
-  matchesGroups(at(angle), type, buildGroups({ type, ...options }, items, thresholds));
+  isHidden(at(angle), buildMatcher({ type, ...options }, items, thresholds));
 
 describe('any and every', () => {
   it('never match an empty collection', () => {
@@ -38,17 +38,17 @@ describe('average', () => {
   });
 
   it('lowers the threshold by the padding', () => {
-    const [group] = buildGroups({ type: 'mean', padding: 0.1 }, examples('image', 0, 40), thresholds);
+    const [group] = buildMatcher({ type: 'mean', padding: 0.1 }, examples('image', 0, 40), thresholds).hide;
     expect(group.threshold).toBeCloseTo(cos(20) - 0.1, 2);
     expect(similarity(group.vector, at(20))).toBeCloseTo(1);
   });
 
   it('uses the fixed threshold for a single image', () => {
-    expect(buildGroups({ type: 'mean' }, examples('image', 0), thresholds)[0].threshold).toBe(0.7);
+    expect(buildMatcher({ type: 'mean' }, examples('image', 0), thresholds).hide[0].threshold).toBe(0.7);
   });
 
   it('keeps text apart from images', () => {
-    const groups = buildGroups({ type: 'mean' }, [...examples('image', 0, 10), ...examples('text', 80, 90)], thresholds);
+    const groups = buildMatcher({ type: 'mean' }, [...examples('image', 0, 10), ...examples('text', 80, 90)], thresholds).hide;
     expect(groups.map(group => [group.kind, group.exampleIds.length])).toEqual([['image', 2], ['text', 2]]);
     expect(groups[1].threshold).toBe(0.25);
   });
@@ -70,5 +70,32 @@ describe('hybrid', () => {
     expect(matches('hybrid', images, 95, options)).toBe(true);
     expect(matches('hybrid', images, 50, options)).toBe(false);
     expect(matches('mean', images, 50, options)).toBe(true);
+  });
+});
+
+describe('allowed images', () => {
+  const allowed = (...angles: number[]) => examples('image', ...angles).map(example => ({ ...example, id: `ok${example.id}`, allow: true }));
+
+  it('show an image that is closer to them than to the hide groups', () => {
+    for (const type of ['mean', 'hybrid', 'max', 'min'] as const) {
+      const items = [...examples('image', 0), ...allowed(40)];
+      expect(matches(type, items, 30)).toBe(false);
+      expect(matches(type, items, 10)).toBe(true);
+      expect(matches(type, examples('image', 0), 30)).toBe(true);
+    }
+  });
+
+  it('only count within their own threshold', () => {
+    // 105 degrees is well outside the tight exception, so it stays hidden.
+    expect(matches('mean', [...examples('image', 0, 100), ...allowed(170, 171)], 105, { padding: 0.3, allowPadding: 0 })).toBe(true);
+  });
+
+  it('are split even in average mode', () => {
+    const { allow } = buildMatcher({ type: 'mean' }, allowed(0, 5, 170, 175), thresholds);
+    expect(allow.map(group => group.exampleIds.length)).toEqual([2, 2]);
+  });
+
+  it('hide nothing on their own', () => {
+    expect(matches('hybrid', allowed(0), 0)).toBe(false);
   });
 });

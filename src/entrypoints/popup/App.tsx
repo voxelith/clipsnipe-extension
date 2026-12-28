@@ -3,6 +3,7 @@ import { Button } from '@headlessui/react';
 import { PlusIcon } from '@heroicons/react/16/solid';
 import CollectionCard, { CollectionCreateCard } from '@/components/CollectionCard';
 import EngineStatusLine from '@/components/EngineStatusLine';
+import PreviewToggle from '@/components/PreviewToggle';
 import { sendMessage } from '@/utils/messaging';
 import type { CollectionCreate, CollectionDetails } from '@/utils/types';
 
@@ -51,6 +52,7 @@ export default function App() {
           }
         </ul>
       </div>
+      <PreviewToggle />
       <EngineStatusLine />
       <div
         data-creating={isCreating ? true : undefined}

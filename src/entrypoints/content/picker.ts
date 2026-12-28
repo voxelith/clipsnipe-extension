@@ -10,17 +10,23 @@ function showToast(text: string, durationMs?: number) {
   if (durationMs !== undefined) setTimeout(() => toast.remove(), durationMs);
 }
 
-async function addExample(collectionId: string, url: string) {
+export interface PickTarget {
+  collectionId: string;
+  /** Pick an image to show, rather than one to hide. */
+  allow: boolean;
+}
+
+async function addExample(target: PickTarget, url: string) {
   showToast('Adding image to ClipSnipe…');
   try {
     let result = url.startsWith('blob:')
       ? null
-      : await sendMessage('addImageExample', { collectionId, url });
+      : await sendMessage('addImageExample', { ...target, url });
     if (result === null || result.status === 'unreadable') {
-      result = await sendMessage('addImageExample', { collectionId, url, dataUrl: await readInPage(url) });
+      result = await sendMessage('addImageExample', { ...target, url, dataUrl: await readInPage(url) });
     }
     if (result.status === 'unreadable') throw new Error(result.message);
-    showToast('Image added to collection', 2500);
+    showToast(target.allow ? 'Images like this will be shown' : 'Images like this will be hidden', 2500);
   } catch (error) {
     showToast(`Could not add image: ${(error as Error).message}`, 6000);
   }
@@ -29,13 +35,13 @@ async function addExample(collectionId: string, url: string) {
 let cancelCurrent: (() => void) | null = null;
 
 /** Lets the user click an image on the page to add it to a collection. Escape cancels. */
-export function startPicker(collectionId: string) {
+export function startPicker(target: PickTarget) {
   cancelCurrent?.();
 
   const background = document.createElement('div');
   background.className = 'csnipe-picker-bg';
   const highlight = document.createElement('div');
-  highlight.className = 'csnipe-picker';
+  highlight.className = `csnipe-picker ${target.allow ? 'csnipe-picker-allow' : 'csnipe-picker-hide'}`;
   background.append(highlight);
   document.documentElement.append(background);
 
@@ -54,10 +60,10 @@ export function startPicker(collectionId: string) {
   document.addEventListener('keydown', onKeyDown, true);
 
   background.addEventListener('mousemove', event => {
-    const target = elementsBelow(event).find(el => getImageUrl(el) !== null);
-    highlight.hidden = target === undefined;
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
+    const hovered = elementsBelow(event).find(el => getImageUrl(el) !== null);
+    highlight.hidden = hovered === undefined;
+    if (!hovered) return;
+    const rect = hovered.getBoundingClientRect();
     Object.assign(highlight.style, {
       top: `${rect.top}px`,
       left: `${rect.left}px`,
@@ -69,7 +75,7 @@ export function startPicker(collectionId: string) {
   background.addEventListener('click', event => {
     const url = elementsBelow(event).map(getImageUrl).find(found => found !== null);
     stop();
-    if (url) void addExample(collectionId, url);
+    if (url) void addExample(target, url);
     else showToast('No image there', 2500);
   });
 }

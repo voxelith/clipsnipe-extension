@@ -21,6 +21,14 @@ The CLIP model (`Xenova/clip-vit-base-patch32`) is downloaded from huggingface.c
 
 The two averaging modes set their own thresholds: the similarity of the least typical example to its average, minus the collection's **padding**. Grouped averages start as one group, and split when an example is less similar to its average than **split groups below**. Text examples never mix with images. They, and images on their own, use the fixed thresholds from the options.
 
+### Allowed images
+
+The check icon picks an image to allow. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
+
+### Preview
+
+The popup's preview switch outlines matching images in red and hides nothing. It is the easiest way to tune a collection and to find images to allow.
+
 ## How it works
 
 ```

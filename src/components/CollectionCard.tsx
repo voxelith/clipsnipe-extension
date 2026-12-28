@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { CollectionCreate, CollectionDetails, CollectionType, ExampleSummary } from "@/utils/types";
+import type { CollectionCreate, CollectionDetails, CollectionType, ExampleSummary, GroupSummary } from "@/utils/types";
 import { DEFAULT_PADDING, DEFAULT_SPLIT_BELOW } from "@/utils/scoring";
 import { sendMessage } from "@/utils/messaging";
 import { Button, Fieldset, Input, Select } from "@headlessui/react";
-import { EyeDropperIcon, EyeIcon, EyeSlashIcon, TrashIcon, XMarkIcon } from "@heroicons/react/16/solid";
+import { CheckCircleIcon, EyeDropperIcon, EyeIcon, EyeSlashIcon, TrashIcon, XMarkIcon } from "@heroicons/react/16/solid";
 
 export interface CollectionCardProps {
   collection: CollectionDetails;
@@ -89,8 +89,29 @@ function ExampleChip({ example, onRemove }: { example: ExampleSummary, onRemove:
   );
 }
 
+interface GroupListProps {
+  groups: GroupSummary[];
+  examples: ExampleSummary[];
+  /** Describes the groups' thresholds. Omit when each group is a single example. */
+  verb?: string;
+  onRemove: (exampleId: string) => void;
+}
+
+function GroupList({ groups, examples, verb, onRemove }: GroupListProps) {
+  return groups.map(group => (
+    <section key={group.exampleIds.join()} className={verb ? "rounded-sm border border-stone-600 p-1" : ""}>
+      {verb && <p className="mb-1 text-xs text-stone-400">{verb} from {group.threshold.toFixed(2)} similarity</p>}
+      <ul className="flex flex-wrap gap-1">
+        {examples.filter(example => group.exampleIds.includes(example.id)).map(example => (
+          <ExampleChip key={example.id} example={example} onRemove={() => onRemove(example.id)} />
+        ))}
+      </ul>
+    </section>
+  ));
+}
+
 export default function CollectionCard({ collection, onChange }: CollectionCardProps) {
-  const { id, enabled, examples, groups, type } = collection;
+  const { id, enabled, examples, hide, allow, type } = collection;
   const isAveraged = type === "mean" || type === "hybrid";
   const [isOpen, setIsOpen] = useState(false);
   const [text, setText] = useState("");
@@ -110,10 +131,12 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
     }
   };
 
-  const pickImage = () => run(async () => {
+  const removeExample = (exampleId: string) => run(() => sendMessage("deleteExample", exampleId));
+
+  const pickImage = (allow: boolean) => run(async () => {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     try {
-      await sendMessage("handleElementPick", id, tab.id);
+      await sendMessage("handleElementPick", { collectionId: id, allow }, tab.id);
     } catch {
       throw new Error("Images can't be picked here. Try reloading the page.");
     }
@@ -137,8 +160,11 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
           {collection.metadata.name || "Untitled"}
           <span className="ml-2 text-xs text-stone-400">{examples.length}</span>
         </button>
-        <Button className={iconClass} title="Pick an image on this page" onClick={pickImage}>
+        <Button className={iconClass} title="Pick an image to hide" onClick={() => pickImage(false)}>
           <EyeDropperIcon className='size-4' />
+        </Button>
+        <Button className={iconClass} title="Pick an image to allow" onClick={() => pickImage(true)}>
+          <CheckCircleIcon className='size-4' />
         </Button>
         <Button
           className={iconClass}
@@ -162,22 +188,7 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
               onChange={event => setText(event.target.value)}
             />
           </form>
-          {groups.map(group => (
-            <section key={group.exampleIds.join()} className={isAveraged ? "rounded-sm border border-stone-600 p-1" : ""}>
-              {isAveraged && (
-                <p className="mb-1 text-xs text-stone-400">Hides from {group.threshold.toFixed(2)} similarity</p>
-              )}
-              <ul className="flex flex-wrap gap-1">
-                {examples.filter(example => group.exampleIds.includes(example.id)).map(example => (
-                  <ExampleChip
-                    key={example.id}
-                    example={example}
-                    onRemove={() => run(() => sendMessage("deleteExample", example.id))}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))}
+          <GroupList groups={hide} examples={examples} verb={isAveraged ? "Hides" : undefined} onRemove={removeExample} />
           {isAveraged && (
             <Slider
               label="Padding"
@@ -197,6 +208,22 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
               value={collection.splitBelow ?? DEFAULT_SPLIT_BELOW}
               onCommit={splitBelow => run(() => sendMessage("updateCollection", { id, changes: { splitBelow } }))}
             />
+          )}
+          {allow.length > 0 && (
+            <div className="space-y-2 border-t border-stone-600 pt-2">
+              <h2 className="text-sm" title="Shown when closer to these than to anything above">Allowed</h2>
+              <GroupList groups={allow} examples={examples} verb={isAveraged ? "Allows" : undefined} onRemove={removeExample} />
+              {isAveraged && (
+                <Slider
+                  label="Allow padding"
+                  hint="How much further than your least typical allowed image an image may be. Higher shows more."
+                  min={0}
+                  max={0.4}
+                  value={collection.allowPadding ?? DEFAULT_PADDING}
+                  onCommit={allowPadding => run(() => sendMessage("updateCollection", { id, changes: { allowPadding } }))}
+                />
+              )}
+            </div>
           )}
           <div className="flex flex-row items-center gap-2">
             <TypeSelect

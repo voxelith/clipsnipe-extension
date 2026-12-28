@@ -7,6 +7,8 @@ export interface Settings {
   textThreshold: number;
   /** Keep images hidden when they could not be downloaded or classified. */
   hideUnchecked: boolean;
+  /** Outline matching images in red instead of hiding anything. */
+  preview: boolean;
 }
 
 /**
@@ -27,6 +29,8 @@ export interface Collection {
   padding?: number;
   /** Hybrid only: split when an example is less similar than this to its group's average. */
   splitBelow?: number;
+  /** Like `padding`, for groups of allowed images. */
+  allowPadding?: number;
 }
 
 export type CollectionCreate = Pick<Collection, "type" | "metadata">;
@@ -36,6 +40,8 @@ export interface Example {
   id: string;
   collectionId: string;
   kind: "image" | "text";
+  /** Images like this one are shown, even though the collection would hide them. */
+  allow?: boolean;
   /** The prompt, for text examples. */
   text?: string;
   /** Preview, for image examples. Also used to re-embed when the model changes. */
@@ -47,12 +53,13 @@ export interface Example {
 
 export type ExampleSummary = Omit<Example, "vector" | "variant">;
 export type GroupSummary = Pick<Group, "exampleIds" | "threshold">;
-export type CollectionDetails = Collection & { examples: ExampleSummary[]; groups: GroupSummary[] };
+export type CollectionDetails = Collection & { examples: ExampleSummary[]; hide: GroupSummary[]; allow: GroupSummary[] };
 
 export interface FilterState {
   /** False when no enabled collection has examples, so nothing needs checking. */
   active: boolean;
   hideUnchecked: boolean;
+  preview: boolean;
 }
 
 /** The extension could not read the image; the page itself may be able to. */

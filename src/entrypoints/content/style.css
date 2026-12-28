@@ -11,9 +11,18 @@
 .csnipe-picker {
   position: fixed;
   box-sizing: border-box;
-  background: rgb(16 185 129 / 50%);
-  border: 2px dashed rgb(134 239 172);
+  border: 2px dashed;
   pointer-events: none;
+}
+
+.csnipe-picker-allow {
+  background: rgb(16 185 129 / 50%);
+  border-color: rgb(134 239 172);
+}
+
+.csnipe-picker-hide {
+  background: rgb(239 68 68 / 50%);
+  border-color: rgb(252 165 165);
 }
 
 .csnipe-toast {
@@ -29,13 +38,17 @@
   font: 14px/1.4 system-ui, sans-serif;
 }
 
-img[data-csnipe="unknown"],
-img[data-csnipe="blocked"] {
+html:not([data-csnipe-preview]) img:is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
   filter: blur(16px) !important;
 }
 
 /* Hides only the background, not the text or children on top of it. */
-:not(img)[data-csnipe="unknown"],
-:not(img)[data-csnipe="blocked"] {
+html:not([data-csnipe-preview]) :not(img):is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
   background-size: 0 0 !important;
+}
+
+/* Drawn inside the edge, so that containers which clip their content still show it. */
+html[data-csnipe-preview] [data-csnipe="blocked"] {
+  outline: 4px solid #ef4444 !important;
+  outline-offset: -4px !important;
 }

@@ -1,13 +1,14 @@
 import { createEngine } from "@/engine";
 import { db } from "@/utils/db";
 import { onMessage, sendMessage } from "@/utils/messaging";
-import { buildGroups, matchesGroups, type Group } from "@/utils/scoring";
+import { buildMatcher, isHidden, type Group, type Matcher } from "@/utils/scoring";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 
 const defaultSettings: Settings = {
   imageThreshold: 0.7,
   textThreshold: 0.23,
   hideUnchecked: true,
+  preview: false,
 };
 
 /** About 2 KB per image, so this caps the cache near 100 MB. */
@@ -15,8 +16,7 @@ const MAX_CACHED_EMBEDDINGS = 50_000;
 const PRUNE_EVERY = 500;
 
 interface Filter {
-  settings: Settings;
-  collections: Array<Pick<Collection, "type"> & { groups: Group[] }>;
+  matchers: Matcher[];
 }
 
 type EmbeddingLookup =
@@ -65,13 +65,9 @@ export default defineBackground(() => {
       examples.filter(e => enabledIds.has(e.collectionId)).map(e => refreshExample(e, variant))
     );
     return {
-      settings,
-      collections: collections
-        .map(c => ({
-          type: c.type,
-          groups: buildGroups(c, current.filter(e => e.collectionId === c.id), settings),
-        }))
-        .filter(c => c.groups.length > 0),
+      matchers: collections
+        .map(c => buildMatcher(c, current.filter(e => e.collectionId === c.id), settings))
+        .filter(matcher => matcher.hide.length > 0),
     };
   };
 
@@ -152,8 +148,9 @@ export default defineBackground(() => {
       getSettings(), db.collections.filter(c => c.enabled).primaryKeys(), db.examples.toArray(),
     ]);
     return {
-      active: examples.some(e => enabled.includes(e.collectionId)),
+      active: examples.some(e => !e.allow && enabled.includes(e.collectionId)),
       hideUnchecked: settings.hideUnchecked,
+      preview: settings.preview,
     };
   });
 
@@ -164,8 +161,8 @@ export default defineBackground(() => {
     const { vector } = embedding;
     if (vector === null) return { status: "allowed" };
 
-    const { collections } = await getFilter();
-    const blocked = collections.some(c => matchesGroups(vector, c.type, c.groups));
+    const { matchers } = await getFilter();
+    const blocked = matchers.some(matcher => isHidden(vector, matcher));
     return { status: blocked ? "blocked" : "allowed" };
   });
 
@@ -184,17 +181,20 @@ export default defineBackground(() => {
 
   // --- Collections ---
 
+  const summarize = (groups: Group[]) => groups.map(({ exampleIds, threshold }) => ({ exampleIds, threshold }));
+
   onMessage("getCollections", async () => {
     const [settings, collections, allExamples] = await Promise.all([
       getSettings(), db.collections.toArray(), db.examples.toArray(),
     ]);
     return collections.map(collection => {
       const examples = allExamples.filter(example => example.collectionId === collection.id);
+      const { hide, allow } = buildMatcher(collection, examples, settings);
       return {
         ...collection,
         examples: examples.map(({ vector, variant, ...summary }) => summary),
-        groups: buildGroups(collection, examples, settings)
-          .map(({ exampleIds, threshold }) => ({ exampleIds, threshold })),
+        hide: summarize(hide),
+        allow: summarize(allow),
       };
     });
   });
@@ -224,7 +224,7 @@ export default defineBackground(() => {
     await notifyFilterChanged();
   });
 
-  onMessage("addImageExample", async ({ data: { collectionId, url, dataUrl } }) => {
+  onMessage("addImageExample", async ({ data: { collectionId, allow, url, dataUrl } }) => {
     const result = await engine.embedImage(dataUrl ?? url, true);
     if (result.status === "unreadable") return result;
     if (result.status === "skipped") throw new Error("Icons and SVG images cannot be used as examples");
@@ -233,6 +233,7 @@ export default defineBackground(() => {
       id: crypto.randomUUID(),
       collectionId,
       kind: "image",
+      allow,
       thumbnail: result.thumbnail,
       variant: result.variant,
       vector: result.vector,

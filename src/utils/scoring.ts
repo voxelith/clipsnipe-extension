@@ -1,9 +1,9 @@
 import type { Collection, Example, Settings } from './types';
 
 export type Thresholds = Pick<Settings, 'imageThreshold' | 'textThreshold'>;
-export type GroupingOptions = Pick<Collection, 'type' | 'padding' | 'splitBelow'>;
+export type GroupingOptions = Pick<Collection, 'type' | 'padding' | 'splitBelow' | 'allowPadding'>;
 type Vector = ArrayLike<number>;
-type ExampleVector = Pick<Example, 'id' | 'kind' | 'vector'>;
+type ExampleVector = Pick<Example, 'id' | 'kind' | 'vector' | 'allow'>;
 
 /** One thing to compare images with: an example, or the average of several. */
 export interface Group {
@@ -12,6 +12,13 @@ export interface Group {
   vector: Vector;
   /** Similarity from which an image matches. */
   threshold: number;
+}
+
+/** A collection's groups: images to hide, and exceptions to show. */
+export interface Matcher {
+  type: Collection['type'];
+  hide: Group[];
+  allow: Group[];
 }
 
 export const DEFAULT_PADDING = 0.1;
@@ -80,7 +87,7 @@ export function splitIntoGroups(vectors: Vector[], minTightness: number): number
  * Automatic thresholds need at least two images to measure a spread; a single
  * image, and all text, use the fixed thresholds from the settings.
  */
-export function buildGroups(
+function buildGroups(
   { type, padding = DEFAULT_PADDING, splitBelow = DEFAULT_SPLIT_BELOW }: GroupingOptions,
   examples: ExampleVector[],
   thresholds: Thresholds,
@@ -117,8 +124,39 @@ export function buildGroups(
   }
 }
 
-/** Whether an image matches a collection: every group for `min`, otherwise any group. */
-export function matchesGroups(vector: Vector, type: Collection['type'], groups: Group[]): boolean {
-  const matches = (group: Group) => similarity(vector, group.vector) >= group.threshold;
-  return type === 'min' ? groups.length > 0 && groups.every(matches) : groups.some(matches);
+export function buildMatcher(options: GroupingOptions, examples: ExampleVector[], thresholds: Thresholds): Matcher {
+  const { type } = options;
+  return {
+    type,
+    hide: buildGroups(options, examples.filter(example => !example.allow), thresholds),
+    // One average over unrelated exceptions would let almost anything through, so always split them.
+    allow: buildGroups(
+      { ...options, type: type === 'mean' ? 'hybrid' : type, padding: options.allowPadding },
+      examples.filter(example => example.allow),
+      thresholds,
+    ),
+  };
+}
+
+/**
+ * Whether a collection hides an image: it matches the hide groups (every group
+ * for `min`, otherwise any), and no exception applies.
+ *
+ * An exception only applies if the image is at least as close to it as to
+ * anything it should be hidden for. Otherwise a few allowed images would also
+ * let through many that were meant to be hidden.
+ */
+export function isHidden(vector: Vector, { type, hide, allow }: Matcher): boolean {
+  const score = (groups: Group[]) => groups.map(group => {
+    const value = similarity(vector, group.vector);
+    return { value, matches: value >= group.threshold };
+  });
+  const closest = (scores: ReturnType<typeof score>) =>
+    Math.max(-Infinity, ...scores.filter(({ matches }) => matches).map(({ value }) => value));
+
+  const hideScores = score(hide);
+  const closestHide = closest(hideScores);
+  if (closestHide === -Infinity) return false;
+  if (type === 'min' && !hideScores.every(({ matches }) => matches)) return false;
+  return closest(score(allow)) < closestHide;
 }

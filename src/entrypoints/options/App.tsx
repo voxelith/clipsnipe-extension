@@ -77,7 +77,9 @@ export default function App() {
       <Button
         className="w-full h-10 rounded-sm bg-emerald-400 text-stone-800 border-2 border-transparent hover:border-emerald-600 cursor-pointer"
         onClick={async () => {
-          await sendMessage("updateSettings", settings);
+          // The popup owns the preview switch, and may have changed it since this page loaded.
+          const { preview, ...changes } = settings;
+          await sendMessage("updateSettings", changes);
           setMessage("Settings saved");
         }}
       >

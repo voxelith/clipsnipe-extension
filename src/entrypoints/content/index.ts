@@ -5,6 +5,8 @@ import { startPicker } from "./picker";
 import "./style.css";
 
 const ATTRIBUTE = "data-csnipe";
+/** Set on <html>. The stylesheet then outlines matches instead of hiding images. */
+const PREVIEW_ATTRIBUTE = "data-csnipe-preview";
 type Mark = "unknown" | "allowed" | "blocked";
 
 const MAX_REQUESTS = 12;
@@ -19,7 +21,7 @@ export default defineContentScript({
   // Early, so that images are covered before they appear.
   runAt: 'document_start',
   main(ctx) {
-    let filter: FilterState = { active: false, hideUnchecked: true };
+    let filter: FilterState = { active: false, hideUnchecked: true, preview: false };
     /** The image each element shows. A new object means the image or the filter changed. */
     let targets = new WeakMap<Element, { url: string }>();
     /** One request per image, however many elements show it. */
@@ -144,6 +146,7 @@ export default defineContentScript({
       document.removeEventListener("load", onLoad, true);
       targets = new WeakMap();
       marks = new Map();
+      document.documentElement?.removeAttribute(PREVIEW_ATTRIBUTE);
       document.querySelectorAll(`[${ATTRIBUTE}]`).forEach(el => el.removeAttribute(ATTRIBUTE));
     };
 
@@ -162,6 +165,7 @@ export default defineContentScript({
       const wasActive = filter.active;
       filter = await sendMessage("getFilterState", undefined);
       if (!filter.active) return stop();
+      document.documentElement?.toggleAttribute(PREVIEW_ATTRIBUTE, filter.preview);
       if (!wasActive) return start();
 
       // Check everything again, keeping the current marks until the new ones arrive.

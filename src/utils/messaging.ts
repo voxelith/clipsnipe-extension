@@ -17,7 +17,7 @@ interface ProtocolMap {
   updateCollection(data: { id: string, changes: CollectionUpdate }): void;
   deleteCollection(id: string): void;
   addTextExample(data: { collectionId: string, text: string }): void;
-  addImageExample(data: { collectionId: string, url: string, dataUrl?: string }): { status: 'added' } | Unreadable;
+  addImageExample(data: { collectionId: string, allow: boolean, url: string, dataUrl?: string }): { status: 'added' } | Unreadable;
   deleteExample(id: string): void;
 
   // Filtering. `dataUrl` carries the image when only the page can read it.
@@ -29,7 +29,7 @@ interface ProtocolMap {
   filterChanged(): void;
 
   // Popup to content
-  handleElementPick(collectionId: string): void;
+  handleElementPick(data: { collectionId: string, allow: boolean }): void;
 
   // Background to offscreen document
   engineEmbedImage(data: { url: string, thumbnail: boolean }): ImageResult;

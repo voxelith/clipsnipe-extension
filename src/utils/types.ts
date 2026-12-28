@@ -15,10 +15,11 @@ export interface Settings {
  * How a collection combines its examples:
  * - mean: compare with their average
  * - hybrid: split them into groups of similar images, and compare with each average
+ * - trained: like hybrid, but a classifier trained on the examples has the last word
  * - max: match any example
  * - min: match every example
  */
-export type CollectionType = "mean" | "hybrid" | "max" | "min";
+export type CollectionType = "mean" | "hybrid" | "trained" | "max" | "min";
 
 export interface Collection {
   id: string;
@@ -27,7 +28,7 @@ export interface Collection {
   enabled: boolean;
   /** How far below its least typical example a group's automatic threshold is set. */
   padding?: number;
-  /** Hybrid only: split when an example is less similar than this to its group's average. */
+  /** Hybrid and trained: split when an example is less similar than this to its group's average. */
   splitBelow?: number;
   /** Like `padding`, for groups of allowed images. */
   allowPadding?: number;
@@ -53,7 +54,13 @@ export interface Example {
 
 export type ExampleSummary = Omit<Example, "vector" | "variant">;
 export type GroupSummary = Pick<Group, "exampleIds" | "threshold">;
-export type CollectionDetails = Collection & { examples: ExampleSummary[]; hide: GroupSummary[]; allow: GroupSummary[] };
+export type CollectionDetails = Collection & {
+  examples: ExampleSummary[];
+  hide: GroupSummary[];
+  allow: GroupSummary[];
+  /** Whether a trained collection has enough examples for its classifier. */
+  isTrained: boolean;
+};
 
 export interface FilterState {
   /** False when no enabled collection has examples, so nothing needs checking. */

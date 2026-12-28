@@ -1,3 +1,4 @@
+import { trainClassifier, type Classifier } from './classifier';
 import type { Collection, Example, Settings } from './types';
 
 export type Thresholds = Pick<Settings, 'imageThreshold' | 'textThreshold'>;
@@ -19,10 +20,18 @@ export interface Matcher {
   type: Collection['type'];
   hide: Group[];
   allow: Group[];
+  /** Null unless the collection is a trained one with enough examples. */
+  classifier: Classifier | null;
 }
 
 export const DEFAULT_PADDING = 0.1;
+/** With a classifier to reject mistakes, the groups can cast a wider net. */
+export const DEFAULT_TRAINED_PADDING = 0.15;
 export const DEFAULT_SPLIT_BELOW = 0.8;
+
+/** Images needed before a trained collection uses its classifier. */
+export const MIN_TRAINING_HIDE = 5;
+export const MIN_TRAINING_ALLOW = 10;
 
 /** Absorbs rounding, so that with no padding a group still matches its own examples. */
 const ROUNDING = 0.001;
@@ -113,7 +122,8 @@ function buildGroups(
   switch (type) {
     case 'mean':
       return [...together(images), ...together(texts)];
-    case 'hybrid': {
+    case 'hybrid':
+    case 'trained': {
       if (images.length === 0) return separate(texts);
       const split = splitIntoGroups(images.map(image => image.vector), splitBelow);
       return [...split.map(members => toGroup(members.map(i => images[i]))), ...separate(texts)];
@@ -126,13 +136,26 @@ function buildGroups(
 
 export function buildMatcher(options: GroupingOptions, examples: ExampleVector[], thresholds: Thresholds): Matcher {
   const { type } = options;
+  const hide = examples.filter(example => !example.allow);
+  const allow = examples.filter(example => example.allow);
+  const imageVectors = (items: ExampleVector[]) => items.filter(({ kind }) => kind === 'image').map(({ vector }) => vector);
+  const hideVectors = imageVectors(hide);
+  const allowVectors = imageVectors(allow);
+  const canTrain = hideVectors.length >= MIN_TRAINING_HIDE && allowVectors.length >= MIN_TRAINING_ALLOW;
+  const classifier = type === 'trained' && canTrain ? trainClassifier(hideVectors, allowVectors) : null;
+
   return {
     type,
-    hide: buildGroups(options, examples.filter(example => !example.allow), thresholds),
+    classifier,
+    hide: buildGroups(
+      { ...options, padding: options.padding ?? (classifier ? DEFAULT_TRAINED_PADDING : DEFAULT_PADDING) },
+      hide,
+      thresholds,
+    ),
     // One average over unrelated exceptions would let almost anything through, so always split them.
     allow: buildGroups(
       { ...options, type: type === 'mean' ? 'hybrid' : type, padding: options.allowPadding },
-      examples.filter(example => example.allow),
+      allow,
       thresholds,
     ),
   };
@@ -145,18 +168,26 @@ export function buildMatcher(options: GroupingOptions, examples: ExampleVector[]
  * An exception only applies if the image is at least as close to it as to
  * anything it should be hidden for. Otherwise a few allowed images would also
  * let through many that were meant to be hidden.
+ *
+ * A classifier replaces that rule for images that match an image group. It is
+ * never asked about anything else, because it guesses wildly about kinds of
+ * images it has no examples of.
  */
-export function isHidden(vector: Vector, { type, hide, allow }: Matcher): boolean {
-  const score = (groups: Group[]) => groups.map(group => {
-    const value = similarity(vector, group.vector);
-    return { value, matches: value >= group.threshold };
+export function isHidden(vector: Vector, { type, hide, allow, classifier }: Matcher): boolean {
+  const score = (groups: Group[]) => groups.map(({ kind, vector: center, threshold }) => {
+    const value = similarity(vector, center);
+    return { kind, value, matches: value >= threshold };
   });
   const closest = (scores: ReturnType<typeof score>) =>
     Math.max(-Infinity, ...scores.filter(({ matches }) => matches).map(({ value }) => value));
 
-  const hideScores = score(hide);
-  const closestHide = closest(hideScores);
-  if (closestHide === -Infinity) return false;
+  let hideScores = score(hide);
   if (type === 'min' && !hideScores.every(({ matches }) => matches)) return false;
-  return closest(score(allow)) < closestHide;
+  if (classifier) {
+    if (hideScores.some(({ kind, matches }) => kind === 'image' && matches) && classifier(vector) > 0) return true;
+    // Text has no part in training, so it keeps working the usual way.
+    hideScores = hideScores.filter(({ kind }) => kind === 'text');
+  }
+  const closestHide = closest(hideScores);
+  return closestHide > -Infinity && closest(score(allow)) < closestHide;
 }

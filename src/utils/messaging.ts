@@ -17,7 +17,8 @@ interface ProtocolMap {
   updateCollection(data: { id: string, changes: CollectionUpdate }): void;
   deleteCollection(id: string): void;
   addTextExample(data: { collectionId: string, text: string }): void;
-  addImageExample(data: { collectionId: string, allow: boolean, url: string, dataUrl?: string }): { status: 'added' } | Unreadable;
+  /** Labels an image. If the collection already has it, only its label changes. */
+  addImageExample(data: { collectionId: string, allow: boolean, url: string, dataUrl?: string }): { status: 'added', id: string } | Unreadable;
   deleteExample(id: string): void;
 
   // Filtering. `dataUrl` carries the image when only the page can read it.

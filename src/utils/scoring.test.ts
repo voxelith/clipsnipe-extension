@@ -99,3 +99,34 @@ describe('allowed images', () => {
     expect(matches('hybrid', allowed(0), 0)).toBe(false);
   });
 });
+
+describe('trained', () => {
+  const allowed = (...angles: number[]) => examples('image', ...angles).map(example => ({ ...example, id: `ok${example.id}`, allow: true }));
+  const hide = examples('image', 0, 2, 4, 6, 8);
+  const allow = allowed(30, 31, 32, 33, 34, 35, 36, 37, 38, 39);
+  const matcher = (items: ReturnType<typeof examples>) => buildMatcher({ type: 'trained', padding: 0.3 }, items, thresholds);
+
+  it('works like hybrid until there are enough examples', () => {
+    expect(matcher([...hide, ...allow.slice(1)]).classifier).toBeNull();
+    expect(matcher([...hide.slice(1), ...allow]).classifier).toBeNull();
+    expect(matches('trained', hide, 4)).toBe(true);
+  });
+
+  it('lets the classifier decide within the hide groups', () => {
+    const trained = matcher([...hide, ...allow]);
+    expect(isHidden(at(10), trained)).toBe(true);
+    expect(isHidden(at(28), trained)).toBe(false);
+    for (const example of [...hide, ...allow]) expect(isHidden(example.vector, trained)).toBe(!('allow' in example));
+  });
+
+  it('never hides what no group resembles', () => {
+    const trained = matcher([...hide, ...allow]);
+    expect(trained.classifier!(at(-80))).toBeGreaterThan(0);
+    expect(isHidden(at(-80), trained)).toBe(false);
+  });
+
+  it('still hides by text', () => {
+    const trained = matcher([...hide, ...allow, ...examples('text', 120)]);
+    expect(isHidden(at(110), trained)).toBe(true);
+  });
+});

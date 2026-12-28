@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { CollectionCreate, CollectionDetails, CollectionType, ExampleSummary, GroupSummary } from "@/utils/types";
-import { DEFAULT_PADDING, DEFAULT_SPLIT_BELOW } from "@/utils/scoring";
+import {
+  DEFAULT_PADDING, DEFAULT_SPLIT_BELOW, DEFAULT_TRAINED_PADDING, MIN_TRAINING_ALLOW, MIN_TRAINING_HIDE,
+} from "@/utils/scoring";
 import { sendMessage } from "@/utils/messaging";
 import { Button, Fieldset, Input, Select } from "@headlessui/react";
 import { CheckCircleIcon, EyeDropperIcon, EyeIcon, EyeSlashIcon, TrashIcon, XMarkIcon } from "@heroicons/react/16/solid";
@@ -22,6 +24,7 @@ const iconClass = "p-1.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cu
 const typeLabels: Record<CollectionType, string> = {
   mean: "Match on average",
   hybrid: "Match grouped averages",
+  trained: "Match with a trained model",
   max: "Match any example",
   min: "Match every example",
 };
@@ -110,9 +113,28 @@ function GroupList({ groups, examples, verb, onRemove }: GroupListProps) {
   ));
 }
 
+function TrainingStatus({ collection: { examples, isTrained } }: { collection: CollectionDetails }) {
+  const images = examples.filter(example => example.kind === "image");
+  const allowed = images.filter(example => example.allow).length;
+  const hidden = images.length - allowed;
+  if (isTrained) {
+    return (
+      <p className="text-xs text-emerald-300">
+        Trained on {hidden} hidden and {allowed} allowed images. Allow many different kinds of images for the best results.
+      </p>
+    );
+  }
+  const needs = [
+    hidden < MIN_TRAINING_HIDE && `${MIN_TRAINING_HIDE - hidden} more to hide`,
+    allowed < MIN_TRAINING_ALLOW && `${MIN_TRAINING_ALLOW - allowed} more to allow`,
+  ].filter(Boolean).join(" and ");
+  return <p className="text-xs text-amber-200">Not trained yet: pick {needs}. Using grouped averages until then.</p>;
+}
+
 export default function CollectionCard({ collection, onChange }: CollectionCardProps) {
-  const { id, enabled, examples, hide, allow, type } = collection;
-  const isAveraged = type === "mean" || type === "hybrid";
+  const { id, enabled, examples, hide, allow, type, isTrained } = collection;
+  const isGrouped = type === "hybrid" || type === "trained";
+  const isAveraged = type === "mean" || isGrouped;
   const [isOpen, setIsOpen] = useState(false);
   const [text, setText] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -160,10 +182,10 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
           {collection.metadata.name || "Untitled"}
           <span className="ml-2 text-xs text-stone-400">{examples.length}</span>
         </button>
-        <Button className={iconClass} title="Pick an image to hide" onClick={() => pickImage(false)}>
+        <Button className={iconClass} title="Pick images to hide" onClick={() => pickImage(false)}>
           <EyeDropperIcon className='size-4' />
         </Button>
-        <Button className={iconClass} title="Pick an image to allow" onClick={() => pickImage(true)}>
+        <Button className={iconClass} title="Pick images to allow" onClick={() => pickImage(true)}>
           <CheckCircleIcon className='size-4' />
         </Button>
         <Button
@@ -188,18 +210,21 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
               onChange={event => setText(event.target.value)}
             />
           </form>
-          <GroupList groups={hide} examples={examples} verb={isAveraged ? "Hides" : undefined} onRemove={removeExample} />
+          {type === "trained" && <TrainingStatus collection={collection} />}
+          <GroupList groups={hide} examples={examples} verb={isTrained ? "Considers" : isAveraged ? "Hides" : undefined} onRemove={removeExample} />
           {isAveraged && (
             <Slider
+              // The default changes once trained, so start over with the new value.
+              key={String(isTrained)}
               label="Padding"
               hint="How much further than your least typical example an image may be. Higher hides more."
               min={0}
               max={0.4}
-              value={collection.padding ?? DEFAULT_PADDING}
+              value={collection.padding ?? (isTrained ? DEFAULT_TRAINED_PADDING : DEFAULT_PADDING)}
               onCommit={padding => run(() => sendMessage("updateCollection", { id, changes: { padding } }))}
             />
           )}
-          {type === "hybrid" && (
+          {isGrouped && (
             <Slider
               label="Split groups below"
               hint="Images less similar than this to their group's average get split off. Higher makes more, tighter groups."
@@ -211,9 +236,9 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
           )}
           {allow.length > 0 && (
             <div className="space-y-2 border-t border-stone-600 pt-2">
-              <h2 className="text-sm" title="Shown when closer to these than to anything above">Allowed</h2>
-              <GroupList groups={allow} examples={examples} verb={isAveraged ? "Allows" : undefined} onRemove={removeExample} />
-              {isAveraged && (
+              <h2 className="text-sm" title={isTrained ? "Examples of what to show, for training" : "Shown when closer to these than to anything above"}>Allowed</h2>
+              <GroupList groups={allow} examples={examples} verb={isAveraged && !isTrained ? "Allows" : undefined} onRemove={removeExample} />
+              {isAveraged && !isTrained && (
                 <Slider
                   label="Allow padding"
                   hint="How much further than your least typical allowed image an image may be. Higher shows more."

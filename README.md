@@ -16,14 +16,21 @@ The CLIP model (`Xenova/clip-vit-base-patch32`) is downloaded from huggingface.c
 | --- | --- |
 | Match on average | it is close enough to the average of all example images |
 | Match grouped averages | it is close enough to the average of any group of similar examples |
+| Match with a trained model | it is close enough to a group, and a classifier trained on your examples agrees |
 | Match any example | it is close enough to at least one example |
 | Match every example | it is close enough to all examples |
 
-The two averaging modes set their own thresholds: the similarity of the least typical example to its average, minus the collection's **padding**. Grouped averages start as one group, and split when an example is less similar to its average than **split groups below**. Text examples never mix with images. They, and images on their own, use the fixed thresholds from the options.
+The averaging modes set their own thresholds: the similarity of the least typical example to its average, minus the collection's **padding**. Grouped averages start as one group, and split when an example is less similar to its average than **split groups below**. Text examples never mix with images. They, and images on their own, use the fixed thresholds from the options.
 
 ### Allowed images
 
-The check icon picks an image to allow. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
+The two pick icons in a collection start labelling images on the page: click images to hide or allow them, click again to undo, and press Escape when done. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
+
+### Trained model
+
+The trained mode fits a logistic regression to the embeddings of the hidden and allowed images. It retrains whenever they change, which takes a fraction of a second. It needs 5 images to hide and 10 to allow, and works like grouped averages until then.
+
+The classifier only judges images that already match a hide group. On its own it would be unreliable for kinds of images it has no examples of. For the same reason, allow a variety of images rather than many similar ones.
 
 ### Preview
 

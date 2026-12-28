@@ -1,7 +1,7 @@
 import { createEngine } from "@/engine";
 import { db } from "@/utils/db";
 import { onMessage, sendMessage } from "@/utils/messaging";
-import { buildMatcher, isHidden, type Group, type Matcher } from "@/utils/scoring";
+import { buildMatcher, isHidden, similarity, type Group, type Matcher } from "@/utils/scoring";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 
 const defaultSettings: Settings = {
@@ -14,6 +14,9 @@ const defaultSettings: Settings = {
 /** About 2 KB per image, so this caps the cache near 100 MB. */
 const MAX_CACHED_EMBEDDINGS = 50_000;
 const PRUNE_EVERY = 500;
+
+/** Images this similar are the same picture, give or take rounding on the GPU. */
+const SAME_IMAGE = 0.999;
 
 interface Filter {
   matchers: Matcher[];
@@ -189,12 +192,13 @@ export default defineBackground(() => {
     ]);
     return collections.map(collection => {
       const examples = allExamples.filter(example => example.collectionId === collection.id);
-      const { hide, allow } = buildMatcher(collection, examples, settings);
+      const { hide, allow, classifier } = buildMatcher(collection, examples, settings);
       return {
         ...collection,
         examples: examples.map(({ vector, variant, ...summary }) => summary),
         hide: summarize(hide),
         allow: summarize(allow),
+        isTrained: classifier !== null,
       };
     });
   });
@@ -229,17 +233,18 @@ export default defineBackground(() => {
     if (result.status === "unreadable") return result;
     if (result.status === "skipped") throw new Error("Icons and SVG images cannot be used as examples");
     await setVariant(result.variant);
-    await db.examples.add({
-      id: crypto.randomUUID(),
-      collectionId,
-      kind: "image",
-      allow,
-      thumbnail: result.thumbnail,
-      variant: result.variant,
-      vector: result.vector,
+    const { vector, variant, thumbnail } = result;
+    const id = await db.transaction("rw", db.examples, async () => {
+      const existing = await db.examples.where("collectionId").equals(collectionId)
+        .filter(e => e.variant === variant && similarity(e.vector, vector) >= SAME_IMAGE)
+        .first();
+      const id = existing?.id ?? crypto.randomUUID();
+      if (existing) await db.examples.update(id, { allow });
+      else await db.examples.add({ id, collectionId, kind: "image", allow, thumbnail, variant, vector });
+      return id;
     });
     await notifyFilterChanged();
-    return { status: "added" } as const;
+    return { status: "added", id } as const;
   });
 
   onMessage("deleteExample", async ({ data: id }) => {

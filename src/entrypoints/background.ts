@@ -1,144 +1,240 @@
-import { CollectionSlim, Embedding, Settings } from "@/utils/types";
-import axios from "axios";
-import { sendMessage } from "@/utils/messaging";
+import { createEngine } from "@/engine";
 import { db } from "@/utils/db";
-import { difference } from "lodash";
+import { onMessage, sendMessage } from "@/utils/messaging";
+import { matchesCollection } from "@/utils/scoring";
+import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 
 const defaultSettings: Settings = {
-  serverUrl: "http://localhost:8000"
+  imageThreshold: 0.7,
+  textThreshold: 0.23,
+  hideUnchecked: true,
+};
+
+/** About 2 KB per image, so this caps the cache near 100 MB. */
+const MAX_CACHED_EMBEDDINGS = 50_000;
+const PRUNE_EVERY = 500;
+
+interface Filter {
+  settings: Settings;
+  collections: Array<Collection & { examples: Example[] }>;
 }
 
-let axiosInstance = axios.create({
-  baseURL: defaultSettings.serverUrl
-})
-
-interface CollectionScore {
-  collection_id: string;
-  score: number;
-}
+type EmbeddingLookup =
+  | { status: "ok"; vector: ArrayLike<number> | null }
+  | { status: "unreadable"; message: string };
 
 export default defineBackground(() => {
-  let imageQueue: string[] = [];
-  const processImages = async (imageUrls: string[], collectionIds: string[]) => {
-    const response = await axiosInstance.post("/compare/images", { images: imageUrls, collection_ids: collectionIds });
-    const data = response.data as Array<Array<CompareCollectionsItem> | null>;
+  const engine = createEngine();
 
-    let index = 0;
-    for (const imageScoreArray of data) {
-      if (imageScoreArray === null) return;
-      const url = imageUrls[index];
-      for (const item of imageScoreArray) {
-        await db.scores.put({ url, collection_id: item.collection_id, score: item.score });
-      }
-      index++;
+  const getSettings = async (): Promise<Settings> => ({
+    ...defaultSettings,
+    ...await storage.getItem<Partial<Settings>>("local:settings"),
+  });
+
+  // --- Model variant ---
+  // Remembered so that cached images can be scored without loading the model.
+
+  const getVariant = () => storage.getItem<string>("local:variant");
+
+  const setVariant = async (variant: string) => {
+    if (await getVariant() === variant) return;
+    await storage.setItem("local:variant", variant);
+    filter = null;
+  };
+
+  // --- Filter: the enabled collections, kept in memory ---
+
+  let filter: Promise<Filter> | null = null;
+
+  /** Image vectors only compare within one model variant, so redo outdated examples. */
+  const refreshExample = async (example: Example, variant: string | null): Promise<Example> => {
+    if (example.kind === "text" || variant === null || example.variant === variant) return example;
+    const result = await engine.embedImage(example.thumbnail!);
+    if (result.status !== "ok") return example;
+    const updated = { ...example, vector: result.vector, variant: result.variant };
+    await db.examples.update(example.id, { vector: result.vector, variant: result.variant });
+    return updated;
+  };
+
+  const loadFilter = async (): Promise<Filter> => {
+    const [settings, variant, collections, examples] = await Promise.all([
+      getSettings(), getVariant(), db.collections.toArray(), db.examples.toArray(),
+    ]);
+    const enabledIds = new Set(collections.filter(c => c.enabled).map(c => c.id));
+    const current = await Promise.all(
+      examples.filter(e => enabledIds.has(e.collectionId)).map(e => refreshExample(e, variant))
+    );
+    return {
+      settings,
+      collections: collections
+        .map(c => ({ ...c, examples: current.filter(e => e.collectionId === c.id) }))
+        .filter(c => c.examples.length > 0),
+    };
+  };
+
+  const getFilter = () => {
+    if (filter === null) {
+      const loading = loadFilter();
+      filter = loading;
+      loading.catch(() => { if (filter === loading) filter = null; });
+    }
+    return filter;
+  };
+
+  /** Call after changing collections, examples or settings. */
+  const notifyFilterChanged = async () => {
+    filter = null;
+    const tabs = await browser.tabs.query({});
+    for (const tab of tabs) {
+      // Tabs without our content script reject the message.
+      if (tab.id !== undefined) sendMessage("filterChanged", undefined, tab.id).catch(() => {});
+    }
+  };
+
+  // --- Image embeddings ---
+
+  const hash = async (value: string) => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  };
+
+  const cacheKey = (variant: string, id: string) => hash(`${variant}|${id}`);
+
+  let writesUntilPrune = PRUNE_EVERY;
+  const saveEmbedding = async (key: string, vector: number[] | null) => {
+    await db.embeddings.put({ key, vector: vector && Float32Array.from(vector), createdAt: Date.now() });
+    if (--writesUntilPrune > 0) return;
+    writesUntilPrune = PRUNE_EVERY;
+    const excess = await db.embeddings.count() - MAX_CACHED_EMBEDDINGS;
+    if (excess > 0) {
+      await db.embeddings.bulkDelete(await db.embeddings.orderBy("createdAt").limit(excess).primaryKeys());
+    }
+  };
+
+  const lookUpEmbedding = async (url: string, dataUrl: string | undefined, persist: boolean): Promise<EmbeddingLookup> => {
+    // blob: URLs are unique to one page load, so identify those images by content.
+    const id = url.startsWith("blob:") && dataUrl ? dataUrl : url;
+    const variant = await getVariant();
+    if (variant !== null) {
+      const cached = await db.embeddings.get(await cacheKey(variant, id));
+      if (cached) return { status: "ok", vector: cached.vector };
     }
 
-    const updatedImageUrls = data
-      .filter(imageScores => imageScores !== null)
-      .map((_, index) => imageUrls[index]);
+    const result = await engine.embedImage(dataUrl ?? url);
+    if (result.status === "unreadable") return result;
+    const vector = result.status === "ok" ? result.vector : null;
+    if (result.status === "ok") await setVariant(result.variant);
+    const usedVariant = result.status === "ok" ? result.variant : variant;
+    if (persist && usedVariant !== null) await saveEmbedding(await cacheKey(usedVariant, id), vector);
+    return { status: "ok", vector };
+  };
 
-    const tabs = await browser.tabs.query({ active: true });
-    tabs.forEach(tab => {
-      if (tab.id === undefined) return;
-      sendMessage("handleScoresUpdated", updatedImageUrls, tab.id);
-    })
+  /** Requests in progress, so the same image in several places is embedded once. */
+  const inFlight = new Map<string, Promise<EmbeddingLookup>>();
 
-    // console.log(await db.scores.where("url").anyOf(updatedImageUrls).toArray());
-  }
+  const getEmbedding = (url: string, dataUrl: string | undefined, persist: boolean) => {
+    const key = `${persist}|${dataUrl ?? url}`;
+    let request = inFlight.get(key);
+    if (!request) {
+      request = lookUpEmbedding(url, dataUrl, persist).finally(() => inFlight.delete(key));
+      inFlight.set(key, request);
+    }
+    return request;
+  };
 
-  const getCollections = async () => {
-    const existingCollections = await db.collections.toArray();
-    if (existingCollections.length > 0) return existingCollections;
+  // --- Filtering ---
 
-    const response = await axiosInstance.get("/collections");
-    const collections = response.data as CollectionSlim[];
-    await db.collections.bulkAdd(collections);
-
-    return collections;
-  }
-
-  onMessage("getScores", async message => {
-    const url = message.data;
-    const scores = await db.scores.where("url").equals(url).toArray();
-    return scores;
+  onMessage("getFilterState", async () => {
+    const [settings, enabled, examples] = await Promise.all([
+      getSettings(), db.collections.filter(c => c.enabled).primaryKeys(), db.examples.toArray(),
+    ]);
+    return {
+      active: examples.some(e => enabled.includes(e.collectionId)),
+      hideUnchecked: settings.hideUnchecked,
+    };
   });
 
-  onMessage("handleImagesFound", async message => {
-    const urls = message.data;
-    const scoreRecords = await db.scores.where("url").anyOf(urls).toArray();
-    const newImageUrls = difference(urls, scoreRecords.map(item => item.url));
+  onMessage("classifyImage", async ({ data, sender }): Promise<Verdict> => {
+    const persist = !sender.tab?.incognito;
+    const embedding = await getEmbedding(data.url, data.dataUrl, persist);
+    if (embedding.status === "unreadable") return embedding;
+    const { vector } = embedding;
+    if (vector === null) return { status: "allowed" };
 
-    // const collections = await getCollections();
-    newImageUrls.forEach(url => imageQueue.push(url));
-
-    //if (newImageUrls.length == 0) return;
-    // processImages(newImageUrls, collections.map(c => c.id));
+    const { settings, collections } = await getFilter();
+    const blocked = collections.some(c => matchesCollection(vector, c.type, c.examples, settings));
+    return { status: blocked ? "blocked" : "allowed" };
   });
 
-  onMessage("updateSettings", async message => {
-    const newSettings = message.data;
-    const previousSettings = await storage.getItem<Settings | null>("local:settings");
-    const settings = { ...previousSettings, ...newSettings };
-    await storage.setItem<Settings>("local:settings", settings);
+  onMessage("getEngineStatus", () => engine.getStatus());
 
+  // --- Settings ---
 
-    axiosInstance = axios.create({
-      baseURL: settings.serverUrl
+  onMessage("getSettings", getSettings);
+
+  onMessage("updateSettings", async ({ data }) => {
+    await storage.setItem("local:settings", { ...await getSettings(), ...data });
+    await notifyFilterChanged();
+  });
+
+  onMessage("clearImageCache", () => db.embeddings.clear());
+
+  // --- Collections ---
+
+  onMessage("getCollections", async () => {
+    const [collections, examples] = await Promise.all([db.collections.toArray(), db.examples.toArray()]);
+    return collections.map(collection => ({
+      ...collection,
+      examples: examples
+        .filter(example => example.collectionId === collection.id)
+        .map(({ vector, variant, ...summary }) => summary),
+    }));
+  });
+
+  onMessage("createCollection", async ({ data }) => {
+    const collection: Collection = { ...data, id: crypto.randomUUID(), enabled: true };
+    await db.collections.add(collection);
+    return collection;
+  });
+
+  onMessage("updateCollection", async ({ data }) => {
+    await db.collections.update(data.id, data.changes);
+    await notifyFilterChanged();
+  });
+
+  onMessage("deleteCollection", async ({ data: id }) => {
+    await db.transaction("rw", db.collections, db.examples, async () => {
+      await db.collections.delete(id);
+      await db.examples.where("collectionId").equals(id).delete();
     });
-
-    return true;
+    await notifyFilterChanged();
   });
 
-  onMessage("getSettings", async () => {
-    const settings = await storage.getItem<Settings | null>("local:settings") || {};
-    return { ...defaultSettings, ...settings };
+  onMessage("addTextExample", async ({ data: { collectionId, text } }) => {
+    const vector = await engine.embedText(text);
+    await db.examples.add({ id: crypto.randomUUID(), collectionId, kind: "text", text, vector });
+    await notifyFilterChanged();
   });
 
-  onMessage("refreshCollections", async () => {
-    await db.collections.clear();
-
-    const response = await axiosInstance.get("/collections");
-    const collections = response.data as CollectionSlim[];
-    await db.collections.bulkAdd(collections);
-
-    return collections;
-  })
-
-  // API Access
-  onMessage("getCollections", getCollections);
-
-  onMessage("createCollection", async message => {
-    const response = await axiosInstance.post("/collection", message.data);
-    return response.data as CollectionSlim;
-  })
-
-  onMessage("createImageEmbedding", async message => {
-    const response = await axiosInstance.post("/embedding/create_image", {
-      collection_id: message.data.collectionId,
-      uri: message.data.uri
+  onMessage("addImageExample", async ({ data: { collectionId, url, dataUrl } }) => {
+    const result = await engine.embedImage(dataUrl ?? url, true);
+    if (result.status === "unreadable") return result;
+    if (result.status === "skipped") throw new Error("Icons and SVG images cannot be used as examples");
+    await setVariant(result.variant);
+    await db.examples.add({
+      id: crypto.randomUUID(),
+      collectionId,
+      kind: "image",
+      thumbnail: result.thumbnail,
+      variant: result.variant,
+      vector: result.vector,
     });
-    return response.data as Embedding;
-  })
+    await notifyFilterChanged();
+    return { status: "added" } as const;
+  });
 
-  onMessage("createPromptEmbedding", async message => {
-    const response = await axiosInstance.post("/embedding/create_prompt", {
-      collection_id: message.data.collectionId,
-      uri: message.data.text
-    });
-    return response.data as Embedding;
-  })
-
-  setInterval(async () => {
-    const collections = await getCollections();
-    if (imageQueue.length == 0) return;
-
-    processImages(imageQueue, collections.map(c => c.id));
-    imageQueue = [];
-  }, 250);
-
-  browser.webRequest.onBeforeRequest.addListener((details) => {
-    if (details.type !== "image") return;
-    imageQueue.push(details.url);
-    return undefined;
-  }, { urls: ["<all_urls>"] });
+  onMessage("deleteExample", async ({ data: id }) => {
+    await db.examples.delete(id);
+    await notifyFilterChanged();
+  });
 });

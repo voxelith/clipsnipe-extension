@@ -1,39 +1,51 @@
 export interface Settings {
-  serverUrl: string;
+  /** Minimum similarity to an example image for a match. */
+  imageThreshold: number;
+  /** Minimum similarity to a text prompt. CLIP scores text far lower than images. */
+  textThreshold: number;
+  /** Keep images hidden when they could not be downloaded or classified. */
+  hideUnchecked: boolean;
 }
 
-export interface CollectionFull {
+/** How a collection combines its examples: average, all must match, or any may match. */
+export type CollectionType = "mean" | "min" | "max";
+
+export interface Collection {
   id: string;
-  type: "mean" | "min" | "max";
-  metadata: any;
-  embedding_ids: string[];
+  type: CollectionType;
+  metadata: { name?: string };
+  enabled: boolean;
 }
 
-export type CollectionSlim = Omit<Collection, "embedding_ids">;
-export type CollectionCreate = Omit<Collection, "embedding_ids" | "id">;
-export type CollectionUpdate = Omit<Collection, "embedding_ids" | "id">;
+export type CollectionCreate = Pick<Collection, "type" | "metadata">;
+export type CollectionUpdate = Partial<Omit<Collection, "id">>;
 
-export interface Embedding {
+export interface Example {
   id: string;
-  collection_id: string;
-}
-
-export interface CompareCollectionsItem {
-  collection_id: string;
-  score: number;
-}
-
-export interface CompareCollectionsResult {
-  images: Array<Array<CompareCollectionsItem> | null>;
-  prompts: Array<Array<CompareCollectionsItem>>;
-}
-
-export interface ImageScore {
   collectionId: string;
-  score: number;
+  kind: "image" | "text";
+  /** The prompt, for text examples. */
+  text?: string;
+  /** Preview, for image examples. Also used to re-embed when the model changes. */
+  thumbnail?: string;
+  /** Model variant that produced an image vector. */
+  variant?: string;
+  vector: number[];
 }
 
-export interface ImageScores {
-  uri: string;
-  scores: ImageScore[];
+export type ExampleSummary = Omit<Example, "vector" | "variant">;
+export type CollectionDetails = Collection & { examples: ExampleSummary[] };
+
+export interface FilterState {
+  /** False when no enabled collection has examples, so nothing needs checking. */
+  active: boolean;
+  hideUnchecked: boolean;
 }
+
+/** The extension could not read the image; the page itself may be able to. */
+export interface Unreadable {
+  status: "unreadable";
+  message: string;
+}
+
+export type Verdict = { status: "allowed" | "blocked" } | Unreadable;

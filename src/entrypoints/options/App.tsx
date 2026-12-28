@@ -1,75 +1,98 @@
-import { Button, Field, Input, Label } from '@headlessui/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Button, Checkbox, Field, Input, Label } from '@headlessui/react';
+import { CheckIcon } from '@heroicons/react/16/solid';
+import { sendMessage } from '@/utils/messaging';
+import type { Settings } from '@/utils/types';
 
-function validateApiUrl(s: string): string | null {
-  let url;
-  try {
-    url = new URL(s);
-  } catch (_) {
-    return null;
-  }
+interface ThresholdProps {
+  label: string;
+  hint: string;
+  value: number;
+  max: number;
+  onChange: (value: number) => void;
+}
 
-  if (!(url.protocol === "http:" || url.protocol === "https:")) {
-    return null;
-  }
-
-  return url.origin;
+function Threshold({ label, hint, value, max, onChange }: ThresholdProps) {
+  return (
+    <Field>
+      <Label className="flex justify-between text-sm font-medium text-stone-300">
+        {label}<span>{value.toFixed(2)}</span>
+      </Label>
+      <Input
+        type="range"
+        className="w-full accent-emerald-500"
+        min={0}
+        max={max}
+        step={0.01}
+        value={value}
+        onChange={event => onChange(Number(event.target.value))}
+      />
+      <p className="text-xs text-stone-400">{hint}</p>
+    </Field>
+  );
 }
 
 export default function App() {
-  const [serverUrl, setServerUrl] = useState("");
-  const [serverUrlError, setServerUrlError] = useState(false);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [message, setMessage] = useState("");
 
   useEffect(() => {
-    sendMessage("getSettings", undefined).then(settings => {
-      setServerUrl(settings.serverUrl);
-    })
+    sendMessage("getSettings", undefined).then(setSettings);
   }, []);
 
-  const handleSave = async () => {
-    const validatedUrl = validateApiUrl(serverUrl);
-    if (validatedUrl !== null) {
-      const success = await sendMessage("updateSettings", { serverUrl });
-      if (success) console.info("Saved settings successfully");
-    } else {
-      console.error("URL does not match format");
-      setServerUrlError(true);
-      return;
-    }
+  if (settings === null) return null;
+
+  const update = (changes: Partial<Settings>) => {
+    setSettings({ ...settings, ...changes });
+    setMessage("");
   };
 
   return (
-    <div className='flex flex-col items-stretch justify-center p-16 w-md select-none'>
-      <h1 className='text-5xl text-emerald-300 font-extralight pb-4 text-center'>Settings</h1>
-      <div className='p-2 w-full text-base [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-none [&::-webkit-scrollbar-thumb]:rounded-xs [&::-webkit-scrollbar-thumb]:bg-stone-500'>
-        <ul className='space-y-2'>
-          <Field className="pb-4">
-            <Label className="block mb-2 text-sm font-medium text-stone-600">Server URL</Label>
-            <Input
-              type="text"
-              className="bg-stone-900 border-stone-600 border-2 text-stone-200 text-sm rounded-sm focus:outline-none focus:border-emerald-400 data-[invalid]:border-red-400 block w-full p-2.5"
-              placeholder="https://server.com"
-              required
-              invalid={serverUrlError}
-              value={serverUrl}
-              onChange={(event) => {
-                setServerUrl(event.target.value);
-                setServerUrlError(false);
-              }}
-            />
-          </Field>
-          <Button
-            as="li"
-            title="Create Collection"
-            className="w-full h-10 flex flex-row items-center justify-center rounded-sm bg-emerald-400 text-stone-800 border-2 border-transparent hover:border-emerald-100 cursor-pointer"
-            onClick={() => {
-              handleSave();
-            }}
-          >
-            Save
-          </Button>
-        </ul>
-      </div>
+    <div className='flex flex-col items-stretch p-16 w-md space-y-6 select-none'>
+      <h1 className='text-5xl text-emerald-500 font-extralight text-center'>Settings</h1>
+      <Threshold
+        label="Image similarity"
+        hint="How closely an image must resemble your example images. Lower hides more."
+        max={1}
+        value={settings.imageThreshold}
+        onChange={imageThreshold => update({ imageThreshold })}
+      />
+      <Threshold
+        label="Text similarity"
+        hint="How closely an image must fit your descriptions. Good values are much lower than for images."
+        max={0.5}
+        value={settings.textThreshold}
+        onChange={textThreshold => update({ textThreshold })}
+      />
+      <Field className="flex items-center gap-2">
+        <Checkbox
+          checked={settings.hideUnchecked}
+          onChange={hideUnchecked => update({ hideUnchecked })}
+          className="group size-5 shrink-0 rounded-sm border-2 border-stone-500 data-checked:bg-emerald-400 cursor-pointer"
+        >
+          <CheckIcon className="hidden group-data-checked:block size-4" />
+        </Checkbox>
+        <Label className="text-sm text-stone-300">Keep images hidden when they can't be checked</Label>
+      </Field>
+      <Button
+        className="w-full h-10 rounded-sm bg-emerald-400 text-stone-800 border-2 border-transparent hover:border-emerald-600 cursor-pointer"
+        onClick={async () => {
+          await sendMessage("updateSettings", settings);
+          setMessage("Settings saved");
+        }}
+      >
+        Save
+      </Button>
+      <Button
+        className="text-sm text-stone-300 underline cursor-pointer"
+        onClick={async () => {
+          await sendMessage("clearImageCache", undefined);
+          setMessage("Image cache cleared");
+        }}
+      >
+        Clear image cache
+      </Button>
+      <p role="status" className="h-5 text-center text-sm text-emerald-300">{message}</p>
     </div>
   );
 }

@@ -1,32 +1,36 @@
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@headlessui/react';
 import { PlusIcon } from '@heroicons/react/16/solid';
 import CollectionCard, { CollectionCreateCard } from '@/components/CollectionCard';
-import { CollectionCreate, CollectionSlim } from '@/utils/types';
+import EngineStatusLine from '@/components/EngineStatusLine';
+import { sendMessage } from '@/utils/messaging';
+import type { CollectionCreate, CollectionDetails } from '@/utils/types';
 
 export default function App() {
-  const [collections, setCollections] = useState<CollectionSlim[]>([]);
-  useEffect(() => {
-    sendMessage("getCollections", undefined).then(setCollections)
+  const [collections, setCollections] = useState<CollectionDetails[]>([]);
+  const refresh = useCallback(async () => {
+    setCollections(await sendMessage("getCollections", undefined));
   }, []);
+  useEffect(() => { refresh(); }, [refresh]);
 
   const [newCollection, setNewCollection] = useState<CollectionCreate | null>(null);
   const isCreating = newCollection !== null;
 
   const handleCreateCollection = async () => {
-    if (newCollection !== null) {
-      sendMessage("createCollection", newCollection);
-    }
-  }
+    if (!newCollection?.metadata.name?.trim()) return;
+    await sendMessage("createCollection", newCollection);
+    setNewCollection(null);
+    await refresh();
+  };
 
   return (
     <div className='bg-stone-900 w-xs select-none'>
       <h1 className='text-5xl text-emerald-200 font-extralight py-4 text-center'>Clip<span className='font-semibold text-emerald-400'>Snipe</span></h1>
       <div className='p-2 h-80 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-none [&::-webkit-scrollbar-thumb]:rounded-xs [&::-webkit-scrollbar-thumb]:bg-stone-500'>
         <ul className='space-y-2'>
-          {collections.map((collection, index) => (
-            <CollectionCard collection={collection} key={index} />
-          ))
-          }
+          {collections.map(collection => (
+            <CollectionCard collection={collection} onChange={refresh} key={collection.id} />
+          ))}
           {
             isCreating ?
               <CollectionCreateCard
@@ -47,6 +51,7 @@ export default function App() {
           }
         </ul>
       </div>
+      <EngineStatusLine />
       <div
         data-creating={isCreating ? true : undefined}
         onClick={() => {

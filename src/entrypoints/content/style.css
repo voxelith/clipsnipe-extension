@@ -1,18 +1,41 @@
-@import "@/assets/tailwind.css";
+/* Plain CSS on purpose: importing Tailwind here would restyle every website. */
 
 .csnipe-picker-bg {
-  @apply fixed inset-0 bg-black/50 cursor-crosshair;
-  z-index: 1000;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  background: rgb(0 0 0 / 50%);
+  cursor: crosshair;
 }
 
 .csnipe-picker {
-  @apply relative bg-emerald-500/50 border-2 border-dashed border-green-300 pointer-events-none;
+  position: fixed;
+  box-sizing: border-box;
+  background: rgb(16 185 129 / 50%);
+  border: 2px dashed rgb(134 239 172);
+  pointer-events: none;
 }
 
-.csnipe-blocked {
-  @apply blur-lg;
+.csnipe-toast {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  z-index: 2147483647;
+  max-width: 320px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #1c1917;
+  color: #a7f3d0;
+  font: 14px/1.4 system-ui, sans-serif;
 }
 
-.csnipe-unknown {
-  @apply blur-lg;
+img[data-csnipe="unknown"],
+img[data-csnipe="blocked"] {
+  filter: blur(16px) !important;
+}
+
+/* Hides only the background, not the text or children on top of it. */
+:not(img)[data-csnipe="unknown"],
+:not(img)[data-csnipe="blocked"] {
+  background-size: 0 0 !important;
 }

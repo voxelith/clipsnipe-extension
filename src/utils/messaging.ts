@@ -1,32 +1,40 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
-import { Settings, Collection, CollectionCreate, CollectionUpdate, CollectionSlim, Embedding } from './types';
+import type { EngineStatus, ImageResult } from '@/engine/protocol';
+import type {
+  Collection, CollectionCreate, CollectionDetails, CollectionUpdate, FilterState, Settings,
+  Unreadable, Verdict,
+} from './types';
 
 interface ProtocolMap {
+  // Settings
   getSettings(): Settings;
-  updateSettings(settings: Settings): boolean;
+  updateSettings(settings: Partial<Settings>): void;
+  clearImageCache(): void;
 
-  handleImagesFound(urls: string[]): void;
-
-  // Background queries
-  getCollections(): CollectionSlim[];
-  getCollection(id: string): Collection;
-  createCollection(collection: CollectionCreate): CollectionSlim;
-  updateCollection(id: string, collection: CollectionUpdate): CollectionSlim;
+  // Collections
+  getCollections(): CollectionDetails[];
+  createCollection(collection: CollectionCreate): Collection;
+  updateCollection(data: { id: string, changes: CollectionUpdate }): void;
   deleteCollection(id: string): void;
+  addTextExample(data: { collectionId: string, text: string }): void;
+  addImageExample(data: { collectionId: string, url: string, dataUrl?: string }): { status: 'added' } | Unreadable;
+  deleteExample(id: string): void;
 
-  createImageEmbedding(data: { collectionId: string, uri: string }): Embedding;
-  createPromptEmbedding(data: { collectionId: string, text: string }): Embedding;
-  deleteEmbedding(id: string): void;
+  // Filtering. `dataUrl` carries the image when only the page can read it.
+  getFilterState(): FilterState;
+  classifyImage(data: { url: string, dataUrl?: string }): Verdict;
+  getEngineStatus(): EngineStatus;
 
-  // Background CRUD
-  getScores(url: string): ImageCollectionScore[];
+  // Background to content
+  filterChanged(): void;
 
-  // Background events
-  handleCollectionsUpdated(collection: CollectionSlim[]): void;
-  handleScoresUpdated(imageUrls: string[]): void;
+  // Popup to content
+  handleElementPick(collectionId: string): void;
 
-  // Content queries
-  handleElementPick(collectionId: string): boolean;
+  // Background to offscreen document
+  engineEmbedImage(data: { url: string, thumbnail: boolean }): ImageResult;
+  engineEmbedText(text: string): number[];
+  engineStatus(): EngineStatus;
 }
 
 export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

@@ -10,6 +10,17 @@ A browser extension that hides images matching collections you define, using CLI
 
 The CLIP model (`Xenova/clip-vit-base-patch32`) is downloaded from huggingface.co the first time it is needed, then cached. That is about 90 MB for images on the CPU, or 180–350 MB with WebGPU, plus 65 MB for text.
 
+## Matching modes
+
+| Mode | Hides an image when |
+| --- | --- |
+| Match on average | it is close enough to the average of all example images |
+| Match grouped averages | it is close enough to the average of any group of similar examples |
+| Match any example | it is close enough to at least one example |
+| Match every example | it is close enough to all examples |
+
+The two averaging modes set their own thresholds: the similarity of the least typical example to its average, minus the collection's **padding**. Grouped averages start as one group, and split when an example is less similar to its average than **split groups below**. Text examples never mix with images. They, and images on their own, use the fixed thresholds from the options.
+
 ## How it works
 
 ```

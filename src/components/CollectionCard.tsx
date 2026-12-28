@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { CollectionCreate, CollectionDetails, CollectionType } from "@/utils/types";
+import type { CollectionCreate, CollectionDetails, CollectionType, ExampleSummary } from "@/utils/types";
+import { DEFAULT_PADDING, DEFAULT_SPLIT_BELOW } from "@/utils/scoring";
 import { sendMessage } from "@/utils/messaging";
 import { Button, Fieldset, Input, Select } from "@headlessui/react";
 import { EyeDropperIcon, EyeIcon, EyeSlashIcon, TrashIcon, XMarkIcon } from "@heroicons/react/16/solid";
@@ -20,6 +21,7 @@ const iconClass = "p-1.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cu
 
 const typeLabels: Record<CollectionType, string> = {
   mean: "Match on average",
+  hybrid: "Match grouped averages",
   max: "Match any example",
   min: "Match every example",
 };
@@ -37,8 +39,59 @@ function TypeSelect({ value, onChange }: { value: CollectionType, onChange: (typ
   );
 }
 
+interface SliderProps {
+  label: string;
+  hint: string;
+  value: number;
+  min: number;
+  max: number;
+  /** Called when the user lets go, since every change rechecks all open pages. */
+  onCommit: (value: number) => void;
+}
+
+function Slider({ label, hint, value, min, max, onCommit }: SliderProps) {
+  const [draft, setDraft] = useState(value);
+  const commit = () => { if (draft !== value) onCommit(draft); };
+  return (
+    <label className="block text-xs text-stone-300" title={hint}>
+      <span className="flex justify-between">{label}<span>{draft.toFixed(2)}</span></span>
+      <input
+        type="range"
+        className="block w-full accent-emerald-400 cursor-pointer"
+        min={min}
+        max={max}
+        step={0.01}
+        value={draft}
+        onChange={event => setDraft(Number(event.target.value))}
+        onPointerUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+      />
+    </label>
+  );
+}
+
+function ExampleChip({ example, onRemove }: { example: ExampleSummary, onRemove: () => void }) {
+  const isImage = example.kind === "image";
+  return (
+    <li className="relative flex items-center rounded-sm bg-stone-800 text-sm">
+      {isImage
+        ? <img src={example.thumbnail} alt="Example" className="size-12 rounded-sm object-cover" />
+        : <span className="px-2 py-1 break-words min-w-0">{example.text}</span>}
+      <Button
+        className={`${iconClass} p-0.5 ${isImage ? "absolute top-0 right-0 bg-stone-800/80" : ""}`}
+        title="Remove example"
+        onClick={onRemove}
+      >
+        <XMarkIcon className="size-4" />
+      </Button>
+    </li>
+  );
+}
+
 export default function CollectionCard({ collection, onChange }: CollectionCardProps) {
-  const { id, enabled, examples } = collection;
+  const { id, enabled, examples, groups, type } = collection;
+  const isAveraged = type === "mean" || type === "hybrid";
   const [isOpen, setIsOpen] = useState(false);
   const [text, setText] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -109,25 +162,45 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
               onChange={event => setText(event.target.value)}
             />
           </form>
-          <ul className="flex flex-wrap gap-1">
-            {examples.map(example => (
-              <li key={example.id} className="relative flex items-center rounded-sm bg-stone-800 text-sm">
-                {example.kind === "image"
-                  ? <img src={example.thumbnail} alt="Example" className="size-12 rounded-sm object-cover" />
-                  : <span className="px-2 py-1 break-words min-w-0">{example.text}</span>}
-                <Button
-                  className={`${iconClass} p-0.5 ${example.kind === "image" ? "absolute top-0 right-0 bg-stone-800/80" : ""}`}
-                  title="Remove example"
-                  onClick={() => run(() => sendMessage("deleteExample", example.id))}
-                >
-                  <XMarkIcon className="size-4" />
-                </Button>
-              </li>
-            ))}
-          </ul>
+          {groups.map(group => (
+            <section key={group.exampleIds.join()} className={isAveraged ? "rounded-sm border border-stone-600 p-1" : ""}>
+              {isAveraged && (
+                <p className="mb-1 text-xs text-stone-400">Hides from {group.threshold.toFixed(2)} similarity</p>
+              )}
+              <ul className="flex flex-wrap gap-1">
+                {examples.filter(example => group.exampleIds.includes(example.id)).map(example => (
+                  <ExampleChip
+                    key={example.id}
+                    example={example}
+                    onRemove={() => run(() => sendMessage("deleteExample", example.id))}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+          {isAveraged && (
+            <Slider
+              label="Padding"
+              hint="How much further than your least typical example an image may be. Higher hides more."
+              min={0}
+              max={0.4}
+              value={collection.padding ?? DEFAULT_PADDING}
+              onCommit={padding => run(() => sendMessage("updateCollection", { id, changes: { padding } }))}
+            />
+          )}
+          {type === "hybrid" && (
+            <Slider
+              label="Split groups below"
+              hint="Images less similar than this to their group's average get split off. Higher makes more, tighter groups."
+              min={0.5}
+              max={0.95}
+              value={collection.splitBelow ?? DEFAULT_SPLIT_BELOW}
+              onCommit={splitBelow => run(() => sendMessage("updateCollection", { id, changes: { splitBelow } }))}
+            />
+          )}
           <div className="flex flex-row items-center gap-2">
             <TypeSelect
-              value={collection.type}
+              value={type}
               onChange={type => run(() => sendMessage("updateCollection", { id, changes: { type } }))}
             />
             <Button className={iconClass} title="Delete collection" onClick={() => {

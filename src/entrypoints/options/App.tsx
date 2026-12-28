@@ -52,7 +52,7 @@ export default function App() {
       <h1 className='text-5xl text-emerald-500 font-extralight text-center'>Settings</h1>
       <Threshold
         label="Image similarity"
-        hint="How closely an image must resemble your example images. Lower hides more."
+        hint="How closely an image must resemble a single example image. Lower hides more. Averages of several images work out their own threshold."
         max={1}
         value={settings.imageThreshold}
         onChange={imageThreshold => update({ imageThreshold })}

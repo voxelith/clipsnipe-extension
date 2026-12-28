@@ -1,7 +1,7 @@
 import { createEngine } from "@/engine";
 import { db } from "@/utils/db";
 import { onMessage, sendMessage } from "@/utils/messaging";
-import { matchesCollection } from "@/utils/scoring";
+import { buildGroups, matchesGroups, type Group } from "@/utils/scoring";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 
 const defaultSettings: Settings = {
@@ -16,7 +16,7 @@ const PRUNE_EVERY = 500;
 
 interface Filter {
   settings: Settings;
-  collections: Array<Collection & { examples: Example[] }>;
+  collections: Array<Pick<Collection, "type"> & { groups: Group[] }>;
 }
 
 type EmbeddingLookup =
@@ -67,8 +67,11 @@ export default defineBackground(() => {
     return {
       settings,
       collections: collections
-        .map(c => ({ ...c, examples: current.filter(e => e.collectionId === c.id) }))
-        .filter(c => c.examples.length > 0),
+        .map(c => ({
+          type: c.type,
+          groups: buildGroups(c, current.filter(e => e.collectionId === c.id), settings),
+        }))
+        .filter(c => c.groups.length > 0),
     };
   };
 
@@ -161,8 +164,8 @@ export default defineBackground(() => {
     const { vector } = embedding;
     if (vector === null) return { status: "allowed" };
 
-    const { settings, collections } = await getFilter();
-    const blocked = collections.some(c => matchesCollection(vector, c.type, c.examples, settings));
+    const { collections } = await getFilter();
+    const blocked = collections.some(c => matchesGroups(vector, c.type, c.groups));
     return { status: blocked ? "blocked" : "allowed" };
   });
 
@@ -182,13 +185,18 @@ export default defineBackground(() => {
   // --- Collections ---
 
   onMessage("getCollections", async () => {
-    const [collections, examples] = await Promise.all([db.collections.toArray(), db.examples.toArray()]);
-    return collections.map(collection => ({
-      ...collection,
-      examples: examples
-        .filter(example => example.collectionId === collection.id)
-        .map(({ vector, variant, ...summary }) => summary),
-    }));
+    const [settings, collections, allExamples] = await Promise.all([
+      getSettings(), db.collections.toArray(), db.examples.toArray(),
+    ]);
+    return collections.map(collection => {
+      const examples = allExamples.filter(example => example.collectionId === collection.id);
+      return {
+        ...collection,
+        examples: examples.map(({ vector, variant, ...summary }) => summary),
+        groups: buildGroups(collection, examples, settings)
+          .map(({ exampleIds, threshold }) => ({ exampleIds, threshold })),
+      };
+    });
   });
 
   onMessage("createCollection", async ({ data }) => {

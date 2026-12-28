@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionType } from './types';
-import { buildMatcher, isHidden, similarity, splitIntoGroups } from './scoring';
+import { classify } from './classifier';
+import { buildMatcher, isHidden, splitIntoGroups } from './scoring';
+import { similarity } from './vectors';
 
 const thresholds = { imageThreshold: 0.7, textThreshold: 0.25 };
 
@@ -121,7 +123,7 @@ describe('trained', () => {
 
   it('never hides what no group resembles', () => {
     const trained = matcher([...hide, ...allow]);
-    expect(trained.classifier!(at(-80))).toBeGreaterThan(0);
+    expect(classify(trained.classifier!, at(-80))).toBeGreaterThan(0);
     expect(isHidden(at(-80), trained)).toBe(false);
   });
 

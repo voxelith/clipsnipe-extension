@@ -4,13 +4,27 @@ A browser extension that hides images matching collections you define, using CLI
 
 ## Using it
 
-1. Create a collection in the popup.
-2. Add examples: describe an image in text, or use the eyedropper to pick an image on the page.
-3. Images that match an enabled collection are hidden. Tune the thresholds in the extension's options.
+1. Create a collection in the popup and name what to hide, such as "dogs".
+2. Turn on preview to see what would be hidden.
+3. Correct mistakes: use the pick icons to label images on the page to hide or allow.
 
 The CLIP model (`Xenova/clip-vit-base-patch32`) is downloaded from huggingface.co the first time it is needed, then cached. That is about 90 MB for images on the CPU, or 180–350 MB with WebGPU, plus 65 MB for text.
 
-## Matching modes
+## Smart matching
+
+New collections use the smart mode. It compares each image with a built-in reference set of ordinary images and words, to decide whether it is more like what should be hidden than like everything else:
+
+- **Words** are scored by how far an image stands out from how the phrase scores on the reference images, and by whether it beats reference words with a different meaning.
+- **Labelled images** train a small classifier (logistic regression) against the reference images. Its influence grows with the number of labels.
+- An image nearly identical to a labelled one always gets that label.
+
+The strictness slider shifts the decision either way. Specific words work better than broad ones: "cats" and "dogs" beat "animals".
+
+The reference set in `public/reference` holds CLIP embeddings of 1,200 images from [Open Images](https://storage.googleapis.com/openimages/web/index.html) (images CC BY 2.0, class names CC BY 4.0). `scripts/build-reference.mjs` rebuilds it.
+
+## Advanced matching modes
+
+These only look at the examples, not at the reference set.
 
 | Mode | Hides an image when |
 | --- | --- |
@@ -24,7 +38,7 @@ The averaging modes set their own thresholds: the similarity of the least typica
 
 ### Allowed images
 
-The two pick icons in a collection start labelling images on the page: click images to hide or allow them, click again to undo, and press Escape when done. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
+The two pick icons in a collection start labelling images on the page: click images to hide or allow them, click again to undo, hold Ctrl (Command on a Mac) to do the opposite, and press Escape when done. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
 
 ### Trained model
 

@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import type { SmartModel } from './smart';
 import type { Collection, Example } from './types';
 
 export interface CachedEmbedding {
@@ -9,10 +10,18 @@ export interface CachedEmbedding {
   createdAt: number;
 }
 
+export interface StoredModel {
+  collectionId: string;
+  /** Identifies the examples and model variant it was trained on. */
+  key: string;
+  model: SmartModel;
+}
+
 const db = new Dexie('ClipSnipeDatabase') as Dexie & {
   collections: Table<Collection, string>,
   examples: Table<Example, string>,
   embeddings: Table<CachedEmbedding, string>,
+  models: Table<StoredModel, string>,
 };
 
 db.version(1).stores({
@@ -31,5 +40,9 @@ db.version(2).stores({
   collection.type ??= 'mean';
   collection.metadata ??= {};
 }));
+
+db.version(3).stores({
+  models: '&collectionId',
+});
 
 export { db };

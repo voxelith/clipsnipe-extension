@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CollectionCreate, CollectionDetails, CollectionType, ExampleSummary, GroupSummary } from "@/utils/types";
 import {
   DEFAULT_PADDING, DEFAULT_SPLIT_BELOW, DEFAULT_TRAINED_PADDING, MIN_TRAINING_ALLOW, MIN_TRAINING_HIDE,
@@ -13,6 +13,10 @@ export interface CollectionCardProps {
 }
 
 export interface CollectionCreateCardProps {
+  /** Null while editing, otherwise what is happening or went wrong. */
+  status: string | null;
+  useNameAsPhrase: boolean;
+  setUseNameAsPhrase: (value: boolean) => void;
   collection: CollectionCreate;
   updateCollection: (collection: CollectionCreate) => void;
   onCreateCollection: () => void;
@@ -22,6 +26,7 @@ const inputClass = "bg-stone-900 border-stone-600 border-2 text-stone-200 text-s
 const iconClass = "p-1.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cursor-pointer";
 
 const typeLabels: Record<CollectionType, string> = {
+  smart: "Smart (recommended)",
   mean: "Match on average",
   hybrid: "Match grouped averages",
   trained: "Match with a trained model",
@@ -32,7 +37,7 @@ const typeLabels: Record<CollectionType, string> = {
 function TypeSelect({ value, onChange }: { value: CollectionType, onChange: (type: CollectionType) => void }) {
   return (
     <Select
-      aria-label="How examples are combined"
+      aria-label="Matching mode"
       className={inputClass}
       value={value}
       onChange={event => onChange(event.target.value as CollectionType)}
@@ -44,26 +49,29 @@ function TypeSelect({ value, onChange }: { value: CollectionType, onChange: (typ
 
 interface SliderProps {
   label: string;
+  /** Replaces the number, for values that mean nothing to people. */
+  format?: (value: number) => string;
   hint: string;
   value: number;
   min: number;
   max: number;
+  step?: number;
   /** Called when the user lets go, since every change rechecks all open pages. */
   onCommit: (value: number) => void;
 }
 
-function Slider({ label, hint, value, min, max, onCommit }: SliderProps) {
+function Slider({ label, hint, value, min, max, step = 0.01, format = value => value.toFixed(2), onCommit }: SliderProps) {
   const [draft, setDraft] = useState(value);
   const commit = () => { if (draft !== value) onCommit(draft); };
   return (
     <label className="block text-xs text-stone-300" title={hint}>
-      <span className="flex justify-between">{label}<span>{draft.toFixed(2)}</span></span>
+      <span className="flex justify-between">{label}<span>{format(draft)}</span></span>
       <input
         type="range"
         className="block w-full accent-emerald-400 cursor-pointer"
         min={min}
         max={max}
-        step={0.01}
+        step={step}
         value={draft}
         onChange={event => setDraft(Number(event.target.value))}
         onPointerUp={commit}
@@ -111,6 +119,39 @@ function GroupList({ groups, examples, verb, onRemove }: GroupListProps) {
       </ul>
     </section>
   ));
+}
+
+function describeStrictness(value: number): string {
+  if (value === 0) return "Balanced";
+  return `${Math.abs(value) > 1 ? "Much" : "A little"} ${value > 0 ? "stricter" : "looser"}`;
+}
+
+interface SmartExamplesProps {
+  examples: ExampleSummary[];
+  onRemove: (exampleId: string) => void;
+}
+
+function SmartExamples({ examples, onRemove }: SmartExamplesProps) {
+  const chips = (items: ExampleSummary[]) => (
+    <ul className="flex flex-wrap gap-1">
+      {items.map(example => <ExampleChip key={example.id} example={example} onRemove={() => onRemove(example.id)} />)}
+    </ul>
+  );
+  const hidden = examples.filter(example => !example.allow);
+  const allowed = examples.filter(example => example.allow);
+  return (
+    <>
+      {hidden.length === 0
+        ? <p className="text-xs text-amber-200">Describe what to hide, or pick images to hide.</p>
+        : chips(hidden)}
+      {allowed.length > 0 && (
+        <div className="space-y-2 border-t border-stone-600 pt-2">
+          <h2 className="text-sm">Allowed</h2>
+          {chips(allowed)}
+        </div>
+      )}
+    </>
+  );
 }
 
 function TrainingStatus({ collection: { examples, isTrained } }: { collection: CollectionDetails }) {
@@ -203,13 +244,28 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
             <Input
               type="text"
               className={inputClass}
-              placeholder={isBusy ? "Working…" : "Describe an image, then press Enter"}
+              placeholder={isBusy ? "Working…" : "Add words, such as dogs"}
               title="Add a text example"
               disabled={isBusy}
               value={text}
               onChange={event => setText(event.target.value)}
             />
           </form>
+          {type === "smart" && (
+            <>
+              <SmartExamples examples={examples} onRemove={removeExample} />
+              <Slider
+                label="Strictness"
+                hint="Stricter hides more images, including more by mistake."
+                min={-2}
+                max={2}
+                step={0.5}
+                format={describeStrictness}
+                value={collection.strictness ?? 0}
+                onCommit={strictness => run(() => sendMessage("updateCollection", { id, changes: { strictness } }))}
+              />
+            </>
+          )}
           {type === "trained" && <TrainingStatus collection={collection} />}
           <GroupList groups={hide} examples={examples} verb={isTrained ? "Considers" : isAveraged ? "Hides" : undefined} onRemove={removeExample} />
           {isAveraged && (
@@ -250,11 +306,14 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
               )}
             </div>
           )}
-          <div className="flex flex-row items-center gap-2">
-            <TypeSelect
-              value={type}
-              onChange={type => run(() => sendMessage("updateCollection", { id, changes: { type } }))}
-            />
+          <div className="flex flex-row items-start gap-2">
+            <details className="grow text-xs text-stone-300" open={type !== "smart"}>
+              <summary className="py-1 cursor-pointer">Advanced</summary>
+              <TypeSelect
+                value={type}
+                onChange={type => run(() => sendMessage("updateCollection", { id, changes: { type } }))}
+              />
+            </details>
             <Button className={iconClass} title="Delete collection" onClick={() => {
               if (confirm(`Delete "${collection.metadata.name || "Untitled"}"?`)) run(() => sendMessage("deleteCollection", id));
             }}>
@@ -267,14 +326,20 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
   );
 }
 
-export function CollectionCreateCard({ collection, updateCollection, onCreateCollection }: CollectionCreateCardProps) {
+export function CollectionCreateCard({
+  collection, updateCollection, onCreateCollection, status, useNameAsPhrase, setUseNameAsPhrase,
+}: CollectionCreateCardProps) {
+  // The form opens at the end of the list, which may be out of view.
+  const saveButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { saveButton.current?.scrollIntoView({ block: "end" }); }, []);
+
   return (
     <Fieldset as="li" className="z-10 relative w-full p-1 space-y-2 text-base text-emerald-200 bg-stone-700 border-transparent border-2 hover:border-stone-500 rounded-sm shadow-sm">
       <Input
         autoFocus
         type="text"
         className={inputClass}
-        placeholder="Name"
+        placeholder="What to hide, such as dogs"
         title="Collection Name"
         value={collection.metadata.name || ""}
         onChange={(event) => {
@@ -282,8 +347,18 @@ export function CollectionCreateCard({ collection, updateCollection, onCreateCol
         }}
         onKeyDown={event => { if (event.key === "Enter") onCreateCollection(); }}
       />
-      <TypeSelect value={collection.type} onChange={type => updateCollection({ ...collection, type })} />
+      <label className="flex items-center gap-2 px-1 text-sm">
+        <input
+          type="checkbox"
+          className="accent-emerald-400"
+          checked={useNameAsPhrase}
+          onChange={event => setUseNameAsPhrase(event.target.checked)}
+        />
+        Hide images that match this name
+      </label>
+      {status && <p role="status" className="px-1 text-xs text-stone-300">{status}</p>}
       <Button
+        ref={saveButton}
         title="Create Collection"
         className="w-full h-10 flex flex-row items-center justify-center rounded-sm bg-emerald-400 text-stone-800 border-2 border-transparent hover:border-emerald-100 cursor-pointer"
         onClick={() => onCreateCollection()}

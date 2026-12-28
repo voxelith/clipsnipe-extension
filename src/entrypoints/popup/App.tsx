@@ -17,11 +17,27 @@ export default function App() {
   const [newCollection, setNewCollection] = useState<CollectionCreate | null>(null);
   const isCreating = newCollection !== null;
 
+  const [useNameAsPhrase, setUseNameAsPhrase] = useState(true);
+  const [createStatus, setCreateStatus] = useState<string | null>(null);
+
   const handleCreateCollection = async () => {
-    if (!newCollection?.metadata.name?.trim()) return;
-    await sendMessage("createCollection", newCollection);
-    setNewCollection(null);
-    await refresh();
+    const name = newCollection?.metadata.name?.trim();
+    if (!newCollection || !name || createStatus === "Working…") return;
+    setCreateStatus("Working…");
+    try {
+      const { id } = await sendMessage("createCollection", { ...newCollection, metadata: { name } });
+      if (useNameAsPhrase) {
+        await sendMessage("addTextExample", { collectionId: id, text: name }).catch(async error => {
+          await sendMessage("deleteCollection", id);
+          throw error;
+        });
+      }
+      setNewCollection(null);
+      setCreateStatus(null);
+      await refresh();
+    } catch (error) {
+      setCreateStatus((error as Error).message);
+    }
   };
 
   return (
@@ -38,13 +54,17 @@ export default function App() {
                 collection={newCollection}
                 updateCollection={setNewCollection}
                 onCreateCollection={handleCreateCollection}
+                status={createStatus}
+                useNameAsPhrase={useNameAsPhrase}
+                setUseNameAsPhrase={setUseNameAsPhrase}
               /> :
               <Button
                 as="li"
                 title="Create Collection"
                 className="w-full h-10 flex flex-row items-center justify-center rounded-sm text-emerald-300 bg-stone-800 border-2 border-transparent hover:border-stone-700 cursor-pointer"
                 onClick={() => {
-                  setNewCollection({ metadata: { name: "" }, type: "mean" })
+                  setNewCollection({ metadata: { name: "" }, type: "smart" });
+                  setCreateStatus(null);
                 }}
               >
                 <PlusIcon className='size-6' />

@@ -10,9 +10,15 @@ export interface PickOptions {
 }
 
 interface Label {
-  id: string;
-  allow: boolean;
+  elements: Set<Element>;
+  /** What the user chose, shown right away. Null for no label. */
+  wanted: boolean | null;
+  /** What is stored. Catches up with `wanted` in the background. */
+  saved: { id: string, allow: boolean } | null;
+  isSaving: boolean;
 }
+
+const INVERT_KEY = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 
 async function addExample(collectionId: string, allow: boolean, url: string): Promise<string> {
   let result = url.startsWith('blob:')
@@ -73,15 +79,16 @@ let stopCurrent: (() => void) | null = null;
 
 /**
  * Lets the user label images on the page by clicking them, until they press
- * Done or Escape. Clicking a labelled image again removes its label.
+ * Done or Escape. Clicking a labelled image again removes its label. Holding
+ * Ctrl, or Command on a Mac, swaps hiding and allowing.
  */
 export function startPicker({ collectionId, allow: startWithAllow }: PickOptions) {
   stopCurrent?.();
 
   let allow = startWithAllow;
+  let isInverted = false;
   /** Labels from this session, by image URL. */
   const labels = new Map<string, Label>();
-  const busy = new Set<string>();
 
   const overlay = document.createElement('div');
   overlay.className = 'csnipe-picker-bg';
@@ -89,27 +96,104 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
   highlight.hidden = true;
   overlay.append(highlight);
 
-  const setMode = (value: boolean) => {
-    allow = value;
-    highlight.className = `csnipe-picker ${allow ? 'csnipe-picker-allow' : 'csnipe-picker-hide'}`;
-    toolbar.setMode(allow);
+  /** What a click does now: allow, or hide. */
+  const getChoice = () => allow !== isInverted;
+
+  const showMode = () => {
+    highlight.className = `csnipe-picker ${getChoice() ? 'csnipe-picker-allow' : 'csnipe-picker-hide'}`;
+    toolbar.setMode(getChoice());
   };
+
+  const showCounts = () => {
+    const all = [...labels.values()];
+    const allowed = all.filter(label => label.wanted === true).length;
+    const hidden = all.filter(label => label.wanted === false).length;
+    const isSaving = all.some(label => label.isSaving);
+    toolbar.setMessage(allowed + hidden === 0 && !isSaving
+      ? `Click images. Hold ${INVERT_KEY} to ${allow ? 'hide' : 'allow'} instead.`
+      : `${hidden} to hide, ${allowed} to allow${isSaving ? ' (saving…)' : ''}`);
+  };
+
+  const showLabel = ({ elements, wanted }: Label) => {
+    // Saving may go on after the session has ended.
+    if (!overlay.isConnected) return;
+    for (const el of elements) {
+      if (wanted === null) el.removeAttribute(LABEL_ATTRIBUTE);
+      else el.setAttribute(LABEL_ATTRIBUTE, wanted ? 'allow' : 'hide');
+    }
+  };
+
+  const save = async (url: string, label: Label) => {
+    if (label.isSaving) return;
+    label.isSaving = true;
+    showCounts();
+    let problem: string | null = null;
+    try {
+      // The user may change their mind while an earlier choice is being saved.
+      while (label.wanted !== (label.saved?.allow ?? null)) {
+        const { wanted, saved } = label;
+        if (wanted !== null) {
+          label.saved = { id: await addExample(collectionId, wanted, url), allow: wanted };
+        } else if (saved) {
+          await sendMessage('deleteExample', saved.id);
+          label.saved = null;
+        }
+      }
+    } catch (error) {
+      problem = `Could not label image: ${(error as Error).message}`;
+      label.wanted = label.saved?.allow ?? null;
+      showLabel(label);
+    }
+    label.isSaving = false;
+    if (problem) toolbar.setMessage(problem);
+    else showCounts();
+  };
+
+  const toggleLabel = (el: Element, url: string, choice: boolean) => {
+    const label = labels.get(url) ?? { elements: new Set(), wanted: null, saved: null, isSaving: false };
+    labels.set(url, label);
+    label.elements.add(el);
+    label.wanted = label.wanted === choice ? null : choice;
+    showLabel(label);
+    showCounts();
+    void save(url, label);
+  };
+
+  const setInverted = (value: boolean) => {
+    if (value === isInverted) return;
+    isInverted = value;
+    showMode();
+  };
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && event.type === 'keydown') {
+      event.stopPropagation();
+      stop();
+      return;
+    }
+    setInverted(event.ctrlKey || event.metaKey);
+  };
+  // The key may be released while another window has focus.
+  const onBlur = () => setInverted(false);
 
   const stop = () => {
     overlay.remove();
     toolbar.host.remove();
-    document.removeEventListener('keydown', onKeyDown, true);
+    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('keyup', onKey, true);
+    window.removeEventListener('blur', onBlur);
     document.querySelectorAll(`[${LABEL_ATTRIBUTE}]`).forEach(el => el.removeAttribute(LABEL_ATTRIBUTE));
     stopCurrent = null;
   };
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return;
-    event.stopPropagation();
-    stop();
-  };
-
-  const toolbar = createToolbar({ onMode: setMode, onDone: stop });
+  const toolbar = createToolbar({
+    onMode: value => {
+      allow = value;
+      showMode();
+      showCounts();
+    },
+    onDone: stop,
+  });
 
   const findImage = (event: MouseEvent) => {
     for (const el of document.elementsFromPoint(event.clientX, event.clientY)) {
@@ -120,38 +204,8 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
     return null;
   };
 
-  const showCounts = () => {
-    const allowed = [...labels.values()].filter(label => label.allow).length;
-    toolbar.setMessage(labels.size === 0
-      ? 'Click images to label them'
-      : `${labels.size - allowed} to hide, ${allowed} to allow`);
-  };
-
-  const toggleLabel = async (el: Element, url: string) => {
-    if (busy.has(url)) return;
-    busy.add(url);
-    const chosen = allow;
-    toolbar.setMessage('Working…');
-    try {
-      const label = labels.get(url);
-      if (label?.allow === chosen) {
-        await sendMessage('deleteExample', label.id);
-        labels.delete(url);
-        el.removeAttribute(LABEL_ATTRIBUTE);
-      } else {
-        labels.set(url, { id: await addExample(collectionId, chosen, url), allow: chosen });
-        // The session may have ended in the meantime.
-        if (overlay.isConnected) el.setAttribute(LABEL_ATTRIBUTE, chosen ? 'allow' : 'hide');
-      }
-      showCounts();
-    } catch (error) {
-      toolbar.setMessage(`Could not label image: ${(error as Error).message}`);
-    } finally {
-      busy.delete(url);
-    }
-  };
-
   overlay.addEventListener('mousemove', event => {
+    setInverted(event.ctrlKey || event.metaKey);
     const image = findImage(event);
     highlight.hidden = image === null;
     if (!image) return;
@@ -165,13 +219,15 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
   });
   overlay.addEventListener('click', event => {
     const image = findImage(event);
-    if (image) void toggleLabel(image.el, image.url);
+    if (image) toggleLabel(image.el, image.url, allow !== (event.ctrlKey || event.metaKey));
     else toolbar.setMessage('No image there');
   });
 
-  document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('keyup', onKey, true);
+  window.addEventListener('blur', onBlur);
   document.documentElement.append(overlay, toolbar.host);
   stopCurrent = stop;
-  setMode(allow);
+  showMode();
   showCounts();
 }

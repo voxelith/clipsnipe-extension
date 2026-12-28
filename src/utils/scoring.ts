@@ -1,9 +1,9 @@
-import { trainClassifier, type Classifier } from './classifier';
+import { classify, trainClassifier, type ClassifierParams } from './classifier';
 import type { Collection, Example, Settings } from './types';
+import { average, similarity, type Vector } from './vectors';
 
 export type Thresholds = Pick<Settings, 'imageThreshold' | 'textThreshold'>;
 export type GroupingOptions = Pick<Collection, 'type' | 'padding' | 'splitBelow' | 'allowPadding'>;
-type Vector = ArrayLike<number>;
 type ExampleVector = Pick<Example, 'id' | 'kind' | 'vector' | 'allow'>;
 
 /** One thing to compare images with: an example, or the average of several. */
@@ -21,7 +21,7 @@ export interface Matcher {
   hide: Group[];
   allow: Group[];
   /** Null unless the collection is a trained one with enough examples. */
-  classifier: Classifier | null;
+  classifier: ClassifierParams | null;
 }
 
 export const DEFAULT_PADDING = 0.1;
@@ -35,22 +35,6 @@ export const MIN_TRAINING_ALLOW = 10;
 
 /** Absorbs rounding, so that with no padding a group still matches its own examples. */
 const ROUNDING = 0.001;
-
-/** Vectors are normalized, so the dot product is the cosine similarity. */
-export function similarity(a: Vector, b: Vector): number {
-  let sum = 0;
-  for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
-  return sum;
-}
-
-function average(vectors: Vector[]): number[] {
-  const sum = new Array<number>(vectors[0].length).fill(0);
-  for (const vector of vectors) {
-    for (let i = 0; i < sum.length; i++) sum[i] += vector[i];
-  }
-  const length = Math.sqrt(similarity(sum, sum));
-  return sum.map(value => value / length);
-}
 
 /** Similarity between a group's average and its least typical member. */
 function tightness(vectors: Vector[]): number {
@@ -128,6 +112,8 @@ function buildGroups(
       const split = splitIntoGroups(images.map(image => image.vector), splitBelow);
       return [...split.map(members => toGroup(members.map(i => images[i]))), ...separate(texts)];
     }
+    // Smart collections do not use groups. See smart.ts.
+    case 'smart':
     case 'min':
     case 'max':
       return separate(examples);
@@ -142,7 +128,10 @@ export function buildMatcher(options: GroupingOptions, examples: ExampleVector[]
   const hideVectors = imageVectors(hide);
   const allowVectors = imageVectors(allow);
   const canTrain = hideVectors.length >= MIN_TRAINING_HIDE && allowVectors.length >= MIN_TRAINING_ALLOW;
-  const classifier = type === 'trained' && canTrain ? trainClassifier(hideVectors, allowVectors) : null;
+  const classifier = type === 'trained' && canTrain ? trainClassifier([
+    { vectors: hideVectors, hide: true, weight: 0.5 },
+    { vectors: allowVectors, hide: false, weight: 0.5 },
+  ]) : null;
 
   return {
     type,
@@ -184,7 +173,7 @@ export function isHidden(vector: Vector, { type, hide, allow, classifier }: Matc
   let hideScores = score(hide);
   if (type === 'min' && !hideScores.every(({ matches }) => matches)) return false;
   if (classifier) {
-    if (hideScores.some(({ kind, matches }) => kind === 'image' && matches) && classifier(vector) > 0) return true;
+    if (hideScores.some(({ kind, matches }) => kind === 'image' && matches) && classify(classifier, vector) > 0) return true;
     // Text has no part in training, so it keeps working the usual way.
     hideScores = hideScores.filter(({ kind }) => kind === 'text');
   }

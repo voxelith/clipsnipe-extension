@@ -1,8 +1,11 @@
 import { createEngine } from "@/engine";
 import { db } from "@/utils/db";
 import { onMessage, sendMessage } from "@/utils/messaging";
-import { buildMatcher, isHidden, similarity, type Group, type Matcher } from "@/utils/scoring";
+import { loadReference, loadReferenceWords } from "@/utils/reference";
+import { buildMatcher, isHidden, type Group } from "@/utils/scoring";
+import { isHiddenBySmartModel, trainSmartModel, type SmartModel } from "@/utils/smart";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
+import { average, similarity } from "@/utils/vectors";
 
 const defaultSettings: Settings = {
   imageThreshold: 0.7,
@@ -18,9 +21,11 @@ const PRUNE_EVERY = 500;
 /** Images this similar are the same picture, give or take rounding on the GPU. */
 const SAME_IMAGE = 0.999;
 
-interface Filter {
-  matchers: Matcher[];
-}
+/** Increase when training changes, to replace stored models. */
+const SMART_MODEL_VERSION = 1;
+
+/** Decides whether one collection hides an image. */
+type Matcher = (vector: ArrayLike<number>) => boolean;
 
 type EmbeddingLookup =
   | { status: "ok"; vector: ArrayLike<number> | null }
@@ -47,11 +52,24 @@ export default defineBackground(() => {
 
   // --- Filter: the enabled collections, kept in memory ---
 
-  let filter: Promise<Filter> | null = null;
+  let filter: Promise<Matcher[]> | null = null;
+
+  /** CLIP was trained on captions, so averaging in a caption-like phrasing helps. */
+  const embedPhrase = async (text: string, vector: number[]) => (
+    /^(an? )?(photo|picture|image|drawing|painting)s? of /i.test(text)
+      ? vector
+      : average([vector, await engine.embedText(`a photo of ${text}`)])
+  );
 
   /** Image vectors only compare within one model variant, so redo outdated examples. */
   const refreshExample = async (example: Example, variant: string | null): Promise<Example> => {
-    if (example.kind === "text" || variant === null || example.variant === variant) return example;
+    if (example.kind === "text") {
+      if (example.phraseVector) return example;
+      const phraseVector = await embedPhrase(example.text!, example.vector);
+      await db.examples.update(example.id, { phraseVector });
+      return { ...example, phraseVector };
+    }
+    if ( variant === null || example.variant === variant) return example;
     const result = await engine.embedImage(example.thumbnail!);
     if (result.status !== "ok") return example;
     const updated = { ...example, vector: result.vector, variant: result.variant };
@@ -59,7 +77,34 @@ export default defineBackground(() => {
     return updated;
   };
 
-  const loadFilter = async (): Promise<Filter> => {
+  const getSmartModel = async (collectionId: string, examples: Example[], variant: string | null): Promise<SmartModel> => {
+    const ids = examples.map(({ id, allow }) => `${id}:${allow ? "allow" : "hide"}`).sort();
+    const key = JSON.stringify([SMART_MODEL_VERSION, variant, ids]);
+    const stored = await db.models.get(collectionId);
+    if (stored?.key === key) return stored.model;
+
+    const images = examples.filter(({ kind }) => kind === "image");
+    const model = trainSmartModel({
+      phrases: examples.filter(({ kind }) => kind === "text").map(({ phraseVector, vector }) => phraseVector ?? vector),
+      hide: images.filter(({ allow }) => !allow).map(({ vector }) => vector),
+      allow: images.filter(({ allow }) => allow).map(({ vector }) => vector),
+    }, await loadReference(variant));
+    await db.models.put({ collectionId, key, model });
+    return model;
+  };
+
+  const createMatcher = async (
+    collection: Collection, examples: Example[], settings: Settings, variant: string | null,
+  ): Promise<Matcher> => {
+    if (collection.type === "smart") {
+      const [model, words] = await Promise.all([getSmartModel(collection.id, examples, variant), loadReferenceWords()]);
+      return vector => isHiddenBySmartModel(model, vector, words, collection.strictness);
+    }
+    const matcher = buildMatcher(collection, examples, settings);
+    return vector => isHidden(vector, matcher);
+  };
+
+  const loadFilter = async (): Promise<Matcher[]> => {
     const [settings, variant, collections, examples] = await Promise.all([
       getSettings(), getVariant(), db.collections.toArray(), db.examples.toArray(),
     ]);
@@ -67,11 +112,12 @@ export default defineBackground(() => {
     const current = await Promise.all(
       examples.filter(e => enabledIds.has(e.collectionId)).map(e => refreshExample(e, variant))
     );
-    return {
-      matchers: collections
-        .map(c => buildMatcher(c, current.filter(e => e.collectionId === c.id), settings))
-        .filter(matcher => matcher.hide.length > 0),
-    };
+    const matchers: Matcher[] = [];
+    for (const collection of collections) {
+      const own = current.filter(e => e.collectionId === collection.id);
+      if (own.some(e => !e.allow)) matchers.push(await createMatcher(collection, own, settings, variant));
+    }
+    return matchers;
   };
 
   const getFilter = () => {
@@ -83,14 +129,22 @@ export default defineBackground(() => {
     return filter;
   };
 
-  /** Call after changing collections, examples or settings. */
-  const notifyFilterChanged = async () => {
-    filter = null;
+  const tellTabs = async () => {
     const tabs = await browser.tabs.query({});
     for (const tab of tabs) {
       // Tabs without our content script reject the message.
       if (tab.id !== undefined) sendMessage("filterChanged", undefined, tab.id).catch(() => {});
     }
+  };
+
+  let tellTabsTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Call after changing collections, examples or settings. */
+  const notifyFilterChanged = () => {
+    filter = null;
+    // Labelling several images quickly should retrain and recheck pages once.
+    clearTimeout(tellTabsTimer);
+    tellTabsTimer = setTimeout(tellTabs, 250);
   };
 
   // --- Image embeddings ---
@@ -164,8 +218,8 @@ export default defineBackground(() => {
     const { vector } = embedding;
     if (vector === null) return { status: "allowed" };
 
-    const { matchers } = await getFilter();
-    const blocked = matchers.some(matcher => isHidden(vector, matcher));
+    const matchers = await getFilter();
+    const blocked = matchers.some(isMatch => isMatch(vector));
     return { status: blocked ? "blocked" : "allowed" };
   });
 
@@ -177,13 +231,14 @@ export default defineBackground(() => {
 
   onMessage("updateSettings", async ({ data }) => {
     await storage.setItem("local:settings", { ...await getSettings(), ...data });
-    await notifyFilterChanged();
+    notifyFilterChanged();
   });
 
   onMessage("clearImageCache", () => db.embeddings.clear());
 
   // --- Collections ---
 
+  const toSummary = ({ vector, variant, phraseVector, ...summary }: Example) => summary;
   const summarize = (groups: Group[]) => groups.map(({ exampleIds, threshold }) => ({ exampleIds, threshold }));
 
   onMessage("getCollections", async () => {
@@ -192,10 +247,13 @@ export default defineBackground(() => {
     ]);
     return collections.map(collection => {
       const examples = allExamples.filter(example => example.collectionId === collection.id);
+      if (collection.type === "smart") {
+        return { ...collection, examples: examples.map(toSummary), hide: [], allow: [], isTrained: false };
+      }
       const { hide, allow, classifier } = buildMatcher(collection, examples, settings);
       return {
         ...collection,
-        examples: examples.map(({ vector, variant, ...summary }) => summary),
+        examples: examples.map(toSummary),
         hide: summarize(hide),
         allow: summarize(allow),
         isTrained: classifier !== null,
@@ -211,21 +269,23 @@ export default defineBackground(() => {
 
   onMessage("updateCollection", async ({ data }) => {
     await db.collections.update(data.id, data.changes);
-    await notifyFilterChanged();
+    notifyFilterChanged();
   });
 
   onMessage("deleteCollection", async ({ data: id }) => {
-    await db.transaction("rw", db.collections, db.examples, async () => {
+    await db.transaction("rw", db.collections, db.examples, db.models, async () => {
       await db.collections.delete(id);
+      await db.models.delete(id);
       await db.examples.where("collectionId").equals(id).delete();
     });
-    await notifyFilterChanged();
+    notifyFilterChanged();
   });
 
   onMessage("addTextExample", async ({ data: { collectionId, text } }) => {
     const vector = await engine.embedText(text);
-    await db.examples.add({ id: crypto.randomUUID(), collectionId, kind: "text", text, vector });
-    await notifyFilterChanged();
+    const phraseVector = await embedPhrase(text, vector);
+    await db.examples.add({ id: crypto.randomUUID(), collectionId, kind: "text", text, vector, phraseVector });
+    notifyFilterChanged();
   });
 
   onMessage("addImageExample", async ({ data: { collectionId, allow, url, dataUrl } }) => {
@@ -243,12 +303,12 @@ export default defineBackground(() => {
       else await db.examples.add({ id, collectionId, kind: "image", allow, thumbnail, variant, vector });
       return id;
     });
-    await notifyFilterChanged();
+    notifyFilterChanged();
     return { status: "added", id } as const;
   });
 
   onMessage("deleteExample", async ({ data: id }) => {
     await db.examples.delete(id);
-    await notifyFilterChanged();
+    notifyFilterChanged();
   });
 });

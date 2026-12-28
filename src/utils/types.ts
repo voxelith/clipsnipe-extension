@@ -12,14 +12,17 @@ export interface Settings {
 }
 
 /**
- * How a collection combines its examples:
+ * How a collection decides what to hide:
+ * - smart: compare with a reference set of ordinary images and words
+ *
+ * The others only compare with the examples:
  * - mean: compare with their average
  * - hybrid: split them into groups of similar images, and compare with each average
  * - trained: like hybrid, but a classifier trained on the examples has the last word
  * - max: match any example
  * - min: match every example
  */
-export type CollectionType = "mean" | "hybrid" | "trained" | "max" | "min";
+export type CollectionType = "smart" | "mean" | "hybrid" | "trained" | "max" | "min";
 
 export interface Collection {
   id: string;
@@ -32,6 +35,8 @@ export interface Collection {
   splitBelow?: number;
   /** Like `padding`, for groups of allowed images. */
   allowPadding?: number;
+  /** Smart only. Positive hides more, negative hides less. */
+  strictness?: number;
 }
 
 export type CollectionCreate = Pick<Collection, "type" | "metadata">;
@@ -50,9 +55,11 @@ export interface Example {
   /** Model variant that produced an image vector. */
   variant?: string;
   vector: number[];
+  /** For text examples, an average over phrasings. Used by the smart mode. */
+  phraseVector?: number[];
 }
 
-export type ExampleSummary = Omit<Example, "vector" | "variant">;
+export type ExampleSummary = Omit<Example, "vector" | "variant" | "phraseVector">;
 export type GroupSummary = Pick<Group, "exampleIds" | "threshold">;
 export type CollectionDetails = Collection & {
   examples: ExampleSummary[];

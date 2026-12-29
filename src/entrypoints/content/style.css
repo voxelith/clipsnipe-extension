@@ -16,21 +16,21 @@
 }
 
 .csnipe-picker-allow {
-  background: rgb(16 185 129 / 50%);
+  background: rgb(16 185 129 / 15%);
   border-color: rgb(134 239 172);
 }
 
 .csnipe-picker-hide {
-  background: rgb(239 68 68 / 50%);
+  background: rgb(239 68 68 / 15%);
   border-color: rgb(252 165 165);
 }
 
-img:is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
+img:is([data-csnipe="unknown"], [data-csnipe="blocked"]):not([data-csnipe-reveal]) {
   filter: blur(16px) !important;
 }
 
 /* Hides only the background, not the text or children on top of it. */
-:not(img):is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
+:not(img):is([data-csnipe="unknown"], [data-csnipe="blocked"]):not([data-csnipe-reveal]) {
   background-size: 0 0 !important;
 }
 

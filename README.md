@@ -37,7 +37,7 @@ The averaging modes set their own thresholds: the similarity of the least typica
 
 ### Allowed images
 
-The two pick icons in a collection start labelling images on the page: click images to hide or allow them, click again to undo, hold Ctrl (Command on a Mac) to do the opposite, and press Escape when done. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
+The two pick icons in a collection start labelling images on the page: click images to hide or allow them, click again to undo, hold Ctrl (Command on a Mac) to do the opposite, and press Escape when done. Hidden images show while you point at them. Allowed images form groups with their own thresholds and padding, and make exceptions within their collection. An image that matches both kinds of group is shown only if it is closer to an allowed group than to any hide group, so a few exceptions do not undo the filter.
 
 ### Trained model
 

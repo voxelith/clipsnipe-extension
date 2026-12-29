@@ -2,6 +2,8 @@ import { sendMessage } from '@/utils/messaging';
 import { getImageUrl, readInPage } from './images';
 
 const LABEL_ATTRIBUTE = 'data-csnipe-label';
+/** Set on the image under the pointer, to show it even if it is hidden. */
+const REVEAL_ATTRIBUTE = 'data-csnipe-reveal';
 
 export interface PickOptions {
   collectionId: string;
@@ -176,7 +178,16 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
   // The key may be released while another window has focus.
   const onBlur = () => setInverted(false);
 
+  let revealed: Element | null = null;
+  const reveal = (el: Element | null) => {
+    if (el === revealed) return;
+    revealed?.removeAttribute(REVEAL_ATTRIBUTE);
+    el?.setAttribute(REVEAL_ATTRIBUTE, '');
+    revealed = el;
+  };
+
   const stop = () => {
+    reveal(null);
     overlay.remove();
     toolbar.host.remove();
     document.removeEventListener('keydown', onKey, true);
@@ -207,6 +218,7 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
   overlay.addEventListener('mousemove', event => {
     setInverted(event.ctrlKey || event.metaKey);
     const image = findImage(event);
+    reveal(image?.el ?? null);
     highlight.hidden = image === null;
     if (!image) return;
     const rect = image.el.getBoundingClientRect();
@@ -216,6 +228,10 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
       width: `${rect.width}px`,
       height: `${rect.height}px`,
     });
+  });
+  overlay.addEventListener('mouseleave', () => {
+    reveal(null);
+    highlight.hidden = true;
   });
   overlay.addEventListener('click', event => {
     const image = findImage(event);

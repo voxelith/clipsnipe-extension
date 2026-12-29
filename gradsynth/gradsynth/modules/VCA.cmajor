@@ -1,0 +1,13 @@
+// family: utility
+// Multiplies in by env.
+processor VCA
+{
+    input stream float in, env;
+    input stream float gain [[ name: "Gain", min: 0.001, max: 4, init: 1, log: true ]];
+    output stream float out;
+
+    void main()
+    {
+        loop { out <- in * env * gain; advance(); }
+    }
+}

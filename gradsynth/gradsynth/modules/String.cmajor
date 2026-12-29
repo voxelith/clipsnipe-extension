@@ -1,0 +1,59 @@
+// family: physical
+// Waveguide string or spring: a tuned, damped delay loop. Chains, cables, prepared-piano hits.
+processor String
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float freq [[ name: "Frequency", min: 25, max: 2000, init: 110, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float decay [[ name: "Decay (T60)", min: 0.05, max: 20, init: 2, log: true, unit: "s" ]];
+    input value float damping [[ name: "Damping", min: 0.001, max: 0.95, init: 0.3 ]];
+    input value float dispersion [[ name: "Dispersion", min: 0, max: 0.9, init: 0, phase: true ]];
+    input value float hit [[ name: "Hit", min: 0.001, max: 2, init: 0.5, log: true ]];
+    output stream float out;
+
+    float[8192] buffer;
+    wrap<8192> writePos;
+    float lowpassed, apX, apY, impulse;
+
+    event trigger (float v) { impulse = v; }
+
+    void main()
+    {
+        loop
+        {
+            let f = freq * pitch;
+            let w = float (twoPi * processor.period) * f;
+            // Subtract the filters' own phase delay so the string stays in tune.
+            let lpDelay = atan2 (damping * sin (w), 1.0f - damping * cos (w)) / w;
+            let apDelay = (atan2 (sin (w), cos (w) - dispersion) - atan2 (-dispersion * sin (w), 1.0f - dispersion * cos (w))) / w;
+            let delay = clamp (float (processor.frequency) / f - lpDelay - apDelay, 2.0f, 8000.0f);
+            let whole = floor (delay);
+            let fraction = delay - whole;
+
+            // Four-point Lagrange read keeps the top end from dulling with tuning.
+            let base = int (whole);
+            let ym = buffer.at (int (writePos) - base + 1);
+            let y0 = buffer.at (int (writePos) - base);
+            let y1 = buffer.at (int (writePos) - base - 1);
+            let y2 = buffer.at (int (writePos) - base - 2);
+            let a = fraction + 1.0f;
+            let read = -ym * fraction * (fraction - 1.0f) * (fraction - 2.0f) / 6.0f
+                        + y0 * a * (fraction - 1.0f) * (fraction - 2.0f) / 2.0f
+                        - y1 * a * fraction * (fraction - 2.0f) / 2.0f
+                        + y2 * a * fraction * (fraction - 1.0f) / 6.0f;
+
+            lowpassed = (1.0f - damping) * read + damping * lowpassed;
+            let ap = -dispersion * lowpassed + apX + dispersion * apY;
+            apX = lowpassed;
+            apY = ap;
+
+            let y = in + hit * impulse + ap * exp (-6.9078f / (decay * f));
+            impulse = 0;
+            buffer[writePos] = y;
+            ++writePos;
+            out <- y;
+            advance();
+        }
+    }
+}

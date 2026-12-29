@@ -1,0 +1,99 @@
+// family: physical
+// Struck circular drum head: 16 Bessel modes with strike position, damping and tension glide. Toms, taikos, timpani.
+processor Membrane
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float freq [[ name: "Frequency", min: 20, max: 1000, init: 80, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float hit [[ name: "Hit", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float position [[ name: "Strike position", min: 0.02, max: 0.95, init: 0.3 ]];
+    input value float decay [[ name: "Decay", min: 0.05, max: 12, init: 1.2, log: true, unit: "s" ]];
+    input value float damping [[ name: "Damping", min: 0.01, max: 8, init: 0.8, log: true ]];
+    input value float spread [[ name: "Mode spread", min: 0.5, max: 1.6, init: 1, phase: true ]];
+    input value float glide [[ name: "Tension glide", min: 0, max: 1.5, init: 0.15 ]];
+    input value float glideTime [[ name: "Glide time", min: 0.005, max: 1, init: 0.06, log: true, unit: "s" ]];
+    input value float velBright [[ name: "Vel > bright", min: 0, max: 2, init: 0.6 ]];
+    output stream float out;
+
+    let ratios = float[16] (1.0f, 1.594f, 2.136f, 2.296f, 2.653f, 2.918f, 3.156f, 3.501f,
+                            3.600f, 3.652f, 4.060f, 4.154f, 4.231f, 4.602f, 4.650f, 4.832f);
+    let orders = float[16] (0.0f, 1.0f, 2.0f, 0.0f, 3.0f, 1.0f, 4.0f, 2.0f,
+                            0.0f, 5.0f, 3.0f, 6.0f, 1.0f, 4.0f, 7.0f, 2.0f);
+
+    float[16] re, im, gains, coefRe, coefIm;
+    float velocity, glideEnv, impulse;
+    bool struck;
+    int countdown;
+
+    // J_m(x) by the trapezoid rule, which converges exponentially on this periodic integral.
+    float bessel (float m, float x)
+    {
+        float sum;
+        for (wrap<24> i)
+        {
+            let t = float (twoPi) * float (i) / 24.0f;
+            sum += cos (m * t - x * sin (t));
+        }
+        return sum / 24.0f;
+    }
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    void strike()
+    {
+        struck = false;
+        glideEnv = velocity;
+        impulse = hit * velocity;
+        countdown = 0;
+        for (wrap<16> i)
+            gains[i] = bessel (orders[i], 2.405f * ratios[i] * position)
+                        * pow (ratios[i], -0.5f - velBright * (1.0f - velocity));
+    }
+
+    void updateCoefficients()
+    {
+        let bend = 1.0f + glide * glideEnv;
+        let nyquist = float (processor.frequency) * 0.5f;
+
+        for (wrap<16> i)
+        {
+            let r = pow (ratios[i], spread);
+            let f = freq * pitch * r * bend;
+            let radius = exp (-6.9078f * (1.0f + damping * (r - 1.0f)) / (decay * float (processor.frequency)));
+            let w = float (twoPi * processor.period) * f;
+            // Fade modes out below Nyquist rather than let them fold back.
+            let audible = clamp ((nyquist - f) / (0.1f * nyquist), 0.0f, 1.0f);
+            coefRe[i] = audible * radius * cos (w);
+            coefIm[i] = audible * radius * sin (w);
+        }
+
+        glideEnv *= exp (-32.0f / (glideTime * float (processor.frequency)));
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (struck) strike();
+            if (countdown == 0) { updateCoefficients(); countdown = 32; }
+            --countdown;
+
+            let x = in + impulse;
+            impulse = 0;
+            float sum;
+
+            for (wrap<16> i)
+            {
+                let a = re[i] + x * gains[i];
+                let b = im[i];
+                re[i] = a * coefRe[i] - b * coefIm[i];
+                im[i] = a * coefIm[i] + b * coefRe[i];
+                sum += im[i];
+            }
+
+            out <- sum;
+            advance();
+        }
+    }
+}

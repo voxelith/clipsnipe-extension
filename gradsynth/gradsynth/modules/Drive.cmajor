@@ -1,0 +1,26 @@
+// family: effect
+// Tanh saturation with asymmetry and a tone control. Weight and aggression.
+processor Drive
+{
+    input stream float in;
+    input stream float drive [[ name: "Drive", min: 0.1, max: 60, init: 2, log: true ]];
+    input value float bias [[ name: "Asymmetry", min: 0, max: 1, init: 0.1 ]];
+    input value float tone [[ name: "Tone", min: 200, max: 18000, init: 9000, log: true, unit: "Hz" ]];
+    input value float mix [[ name: "Mix", min: 0, max: 1, init: 0.8 ]];
+    output stream float out;
+
+    float low, dcIn, dcOut;
+
+    void main()
+    {
+        loop
+        {
+            let wet = (tanh (drive * in + bias) - tanh (bias)) / sqrt (1.0f + drive);
+            dcOut = wet - dcIn + 0.9985f * dcOut;
+            dcIn = wet;
+            low += (dcOut - low) * (1.0f - exp (-float (twoPi * processor.period) * tone));
+            out <- in + mix * (low - in);
+            advance();
+        }
+    }
+}

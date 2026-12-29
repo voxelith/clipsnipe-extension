@@ -1,0 +1,60 @@
+// family: additive
+// 16 harmonics with individual levels and decays.
+processor Additive
+{
+    input event float trigger;
+    input value float pitch;
+    input value float freq [[ name: "Frequency", min: 20, max: 4000, init: 110, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float stretch [[ name: "Stretch", min: 0.000001, max: 0.05, init: 0.00001, log: true, phase: true ]];
+    input value float attack [[ name: "Attack", min: 0.0005, max: 2, init: 0.003, log: true, unit: "s" ]];
+    input value float<16> amps [[ name: "Harmonics", min: 0.0003, max: 1, init: 0.5, spacing: 0.75, log: true ]];
+    input value float<16> decays [[ name: "Decays (T60)", min: 0.02, max: 20, init: 2, spacing: 0.9, log: true, unit: "s" ]];
+    output stream float out;
+
+    float[16] re, im, coefRe, coefIm;
+    float velocity, time;
+    bool struck;
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    void strike()
+    {
+        struck = false;
+        time = 0;
+        let nyquist = float (processor.frequency) * 0.5f;
+
+        for (wrap<16> i)
+        {
+            let k = float (i + 1);
+            let f = freq * pitch * k * sqrt (1.0f + stretch * k * k);
+            let radius = exp (-6.9078f / (decays[i] * float (processor.frequency)));
+            let w = float (twoPi * processor.period) * f;
+            re[i] = velocity * amps[i] * clamp ((nyquist - f) / (0.1f * nyquist), 0.0f, 1.0f);
+            im[i] = 0;
+            coefRe[i] = radius * cos (w);
+            coefIm[i] = radius * sin (w);
+        }
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (struck) strike();
+
+            float sum;
+
+            for (wrap<16> i)
+            {
+                let a = re[i];
+                re[i] = a * coefRe[i] - im[i] * coefIm[i];
+                im[i] = a * coefIm[i] + im[i] * coefRe[i];
+                sum += im[i];
+            }
+
+            out <- sum * min (time / attack, 1.0f);
+            time += float (processor.period);
+            advance();
+        }
+    }
+}

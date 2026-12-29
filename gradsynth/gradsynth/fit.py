@@ -1,32 +1,33 @@
-"""Learn a patch's parameters from a target sound.
+"""Learn a patch's parameters from one or more recorded hits.
 
-Fitting synths by gradient descent mostly fails by getting stuck, not by being
-slow: pitch, FM ratios and delay lengths are full of local minima. So a
-population of differently-initialised candidates is optimised in one batch and
-thinned out as it goes. That batch is also what makes a GPU worthwhile.
+A population of differently-initialised candidates is optimised together and
+thinned out as it goes, because synth parameters are full of local minima.
 
-Autograd is exact but useless for parameters like pitch. Nudging a frequency
-shifts the phase of every later sample, which covers the loss in tiny, very
-steep ripples; the exact gradient is the slope of a ripple, often with the wrong
-sign, while the loss as a whole is a smooth bowl. For those parameters
-(P.phase) the slope is instead measured across a finite distance, wide at first
-and shrinking, by rendering each candidate twice more with antithetic
-perturbations (SPSA). Everything else uses backprop.
+Gradients come from two places. Most parameters use exact derivatives of the
+Cmajor code. Those are useless for anything that shifts a frequency: a tiny change
+moves the phase of every later sample, which covers the loss in small, very steep
+ripples, and the exact slope is the slope of a ripple. So for parameters marked
+`phase` the slope is measured across a finite, shrinking distance by rendering
+each candidate twice more with antithetic perturbations (SPSA).
+
+Several targets can share a patch, each with its own velocity and note. That is how
+"velocity to brightness" and the like get learned.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import numpy as np
 import torch
 
-from .audio import detect_pitch, prepare, spectral_peaks
+from .audio import bands, detect_pitch, partials, prepare, resample
 from .graph import Graph
 from .loss import SpectralLoss
 
-
-PROBE_START, PROBE_END = 0.05, 0.0003  # in unconstrained units; about 7% and 0.04% of a frequency
+PROBE_START, PROBE_END = 0.05, 0.0005  # in unconstrained units; about 8% and 0.08% of a frequency
 
 
 def pick_device(name=None):
+    """Device for the loss. The synths themselves run as native code on the CPU."""
     if name and name != "auto":
         return torch.device(name)
     if torch.cuda.is_available():
@@ -37,6 +38,14 @@ def pick_device(name=None):
 
 
 @dataclass
+class Target:
+    audio: torch.Tensor
+    velocity: float = 1.
+    semitones: float = 0.  # above the patch's own pitch
+    name: str = ""
+
+
+@dataclass
 class Progress:
     step: int
     steps: int
@@ -44,7 +53,7 @@ class Progress:
     start_loss: float  # best candidate at step 0
     population: int
     patch: dict = None
-    audio: torch.Tensor = None
+    audio: list = field(default_factory=list)  # one render per target
     done: bool = False
 
 
@@ -59,127 +68,162 @@ class Adam:
     def step(self, u, grads, lrs, b1=0.9, b2=0.99):
         self.k += 1
         for k in self.keys:
-            g, lr = grads[k], lrs[k]
-            if g is None:
-                continue
-            g = torch.nan_to_num(g, 0., 0., 0.)
+            g = torch.nan_to_num(grads[k], 0., 0., 0.)
             self.m[k] = b1 * self.m[k] + (1 - b1) * g
             self.v[k] = b2 * self.v[k] + (1 - b2) * g * g
             step = self.m[k] / (1 - b1 ** self.k) / ((self.v[k] / (1 - b2 ** self.k)).sqrt() + 1e-8)
             # Past +-7 the sigmoid is flat and a parameter could never come back.
-            u[k] = (u[k].detach() - lr * step).clamp(-7, 7)
+            u[k] = (u[k] - lrs[k] * step).clamp(-7, 7)
 
     def keep(self, idx):
         self.m = {k: v[idx] for k, v in self.m.items()}
         self.v = {k: v[idx] for k, v in self.v.items()}
 
 
-def _initialise(graph, target, sr, pop, spread, gen, warm, device):
-    """Candidate 0 is the patch as given; the rest are scattered around it."""
-    u = {k: v.expand(pop, *v.shape[1:]).clone() for k, v in graph.initial().items()}
-    for k, v in u.items():
-        if not graph.locked(k):
-            scale = spread * (0.3 if v.dim() > 1 else 1.)
-            v[1:] += scale * torch.randn(v[1:].shape, generator=gen)
-    if warm:
-        f0, confidence = detect_pitch(target, sr)
-        freqs, amps = spectral_peaks(target, sr, 24)
-        if confidence < 0.6 and len(freqs):  # bells etc.: no clear period, use the strongest partial
-            f0 = float(freqs[0])
-        for i in graph.of_type("Pitch"):
-            key, p = f"{i}.freq", graph.spec[f"{i}.freq"]
-            if not graph.locked(key):
-                # Detectors make octave errors, so a quarter of the population bets on one.
-                octave = torch.zeros(pop)
-                octave[3::8], octave[7::8] = 1., -1.
-                cents = 0.002 * torch.randn(pop, generator=gen)
-                cents[0] = 0
-                u[key] = p.from_value(f0 * torch.exp2(octave + cents))
-            for name in ("vib_depth", "bend"):
-                if not graph.locked(f"{i}.{name}"):
-                    u[f"{i}.{name}"][:] = graph.initial()[f"{i}.{name}"]
-            hz = graph.spec[key].to_value(u[key])
-            for m in graph.of_type("Modal"):
-                if {"ratio", "amp"} & set(graph.nodes[m].get("lock", [])):
-                    continue
-                n = len(freqs)
-                u[f"{m}.ratio"][:, :n] = graph.spec[f"{m}.ratio"].from_value(freqs[None] / hz[:, None])
-                u[f"{m}.amp"][:, :n] = graph.spec[f"{m}.amp"].from_value(0.5 * amps)
-    u = {k: v.to(device) for k, v in u.items()}
+class Problem:
+    """A patch and its targets, evaluated for whole populations."""
 
-    key = f"{graph.out}.level"
-    if not graph.locked(key):  # start everyone at the right loudness
+    def __init__(self, graph, targets, sr, device):
+        self.graph, self.targets, self.sr, self.device = graph, targets, sr, device
+        self.losses = [SpectralLoss(t.audio.to(device), sr) for t in targets]
+
+    def render(self, u, target, seed):
+        t = self.targets[target]
+        return self.graph.library.render(self.graph.flatten(u).numpy(), len(t.audio), self.sr, t.velocity, 2 ** (t.semitones / 12), seed)
+
+    def loss(self, u, seed, transport=0.):
         with torch.no_grad():
-            p = graph.spec[key]
-            rms = graph.render(u, len(target), sr).pow(2).mean(1).sqrt().clamp(min=1e-6)
-            u[key] = p.from_value((p.to_value(u[key]) * target.pow(2).mean().sqrt().item() / rms).cpu()).to(device)
+            total = sum(f(torch.from_numpy(self.render(u, k, seed)).to(self.device), transport) for k, f in enumerate(self.losses))
+            return torch.nan_to_num(total.cpu() / len(self.targets), nan=math.inf)
+
+    def gradient(self, u, keys, seed, transport=0.):
+        """Exact gradient with respect to the unconstrained parameters `keys`."""
+        g = self.graph
+        flat = g.flatten(u).numpy()
+        which = np.array([g.offset[k] + j for k in keys for j in range(g.spec[k].size or 1)], np.int32)
+        total = 0
+        for t, f in zip(self.targets, self.losses):
+            args = dict(velocity=t.velocity, pitch=2 ** (t.semitones / 12), seed=seed)
+            x = torch.from_numpy(g.library.render(flat, len(t.audio), self.sr, **args)).to(self.device).requires_grad_()
+            loss = torch.nan_to_num(f(x, transport), 0., 0., 0.)
+            # Candidates are independent, so the gradient of the sum is each one's own.
+            adjoint = torch.nan_to_num(torch.autograd.grad(loss.sum(), x)[0], 0., 0., 0.).cpu().numpy()
+            total = total + g.library.pullback(flat, adjoint, self.sr, which, **args)
+        total = torch.from_numpy(np.nan_to_num(total, nan=0., posinf=0., neginf=0.)) / len(self.targets)
+        out, at = {}, 0
+        for k in keys:
+            p, n = g.spec[k], g.spec[k].size or 1
+            x = torch.sigmoid(u[k])
+            slope = x * (1 - x) * (p.to_value(u[k]) * math.log(p.hi / p.lo) if p.log else p.hi - p.lo)
+            out[k] = total[:, at:at + n].reshape(u[k].shape) * slope
+            at += n
+        return out
+
+
+def _initialise(problem, pop, spread, gen, warm):
+    """Candidate 0 is the patch as given (plus analysis); the rest are scattered around it."""
+    g, sr = problem.graph, problem.sr
+    u = {k: v.expand(pop, *v.shape[1:]).clone() for k, v in g.initial().items()}
+    for k, v in u.items():
+        if not g.locked(k):
+            v[1:] += spread * (0.4 if v.dim() > 1 else 1.) * torch.randn(v[1:].shape, generator=gen)
+    if warm:
+        # Analyse the hardest hit: it has the most partials above the noise.
+        t = max(problem.targets, key=lambda t: t.velocity)
+        shift = 2 ** (-t.semitones / 12)
+        found = partials(t.audio, sr, 24)
+        f0, confidence = detect_pitch(t.audio, sr, 25.) if len(t.audio) > 4096 else (0, 0)
+        low = [f for f, a, _ in found if f < 500 and a > 0.03] or [f for f, *_ in found[:1]]
+        guesses = ([f0] if confidence > 0.75 else []) + low
+        amp, t60 = bands(t.audio, sr)
+        for key, p in g.spec.items():
+            if g.locked(key) or not p.learn:
+                continue
+            v = u[key]
+            if p.learn == "f0" and guesses:
+                # A drum's strongest partial is often not its lowest, so spread the bets.
+                f = torch.tensor([guesses[i % len(guesses)] for i in range(pop)]) * shift
+                v[:] = p.from_value(f * torch.exp2(0.01 * torch.randn(pop, generator=gen)))
+            elif p.learn.startswith("partials.") and len(found):
+                column = {"freq": 0, "amp": 1, "t60": 2}[p.learn[9:]]
+                n = min(len(found), p.size)
+                x = found[:n, column] * (shift if column == 0 else 0.5 if column == 1 else 1)
+                v[:, :n] = p.from_value(x)
+                if column == 1 and n < p.size:
+                    v[:, n:] = p.from_value(p.lo * 2)
+            elif p.learn.startswith("bands.") and p.size == len(amp):
+                v[:] = p.from_value(0.5 * amp if p.learn == "bands.amp" else t60)
+            if v.dim() > 1:
+                v[1:] += 0.15 * (p.learn != "partials.freq") * torch.randn(v[1:].shape, generator=gen)
+    for key, p in g.spec.items():
+        if p.learn == "level" and not g.locked(key):  # start everyone at the right loudness
+            rms = np.mean([np.sqrt((problem.render(u, k, 1) ** 2).mean(1)) / (t.audio.pow(2).mean().sqrt().item())
+                           for k, t in enumerate(problem.targets)], 0)
+            u[key] = p.from_value(p.to_value(u[key]) / torch.from_numpy(np.nan_to_num(rms, nan=1.)).float().clamp(min=1e-6))
     return u
 
 
-def fit(patch, target, sr=22050, steps=400, population=16, lr=0.06, spread=0.7, transport=1.0,
-        max_seconds=3., warm=True, seed=0, device=None, report_every=10, probe=True):
+def fit(patch, targets, sr=44100, steps=300, population=12, lr=0.08, spread=0.6, transport=0.5,
+        max_seconds=2.5, warm=True, seed=0, device=None, report_every=10, normalise=True):
     """Generator of Progress. The last one has done=True and holds the result.
 
-    target: mono tensor at `sr`.
-    probe: measure phase parameters' slopes by finite perturbation (see above)
-        instead of autograd.
+    targets: a mono tensor at `sr`, or a list of Target.
     """
     device = pick_device(device)
-    target = prepare(target.float().cpu(), sr, max_seconds)
-    n = len(target)
-    graph = Graph({**patch, "span": n / sr})
-    gen = torch.Generator().manual_seed(seed)
-    torch.manual_seed(seed)
-    u = _initialise(graph, target, sr, population, spread, gen, warm, device)
+    if isinstance(targets, torch.Tensor):
+        targets = [Target(targets)]
+    # One gain for the whole set, so quieter velocities stay quieter.
+    loudest = max(float(t.audio.abs().max()) for t in targets)
+    ready = []
+    for t in targets:
+        peak = float(t.audio.abs().max())
+        ready.append(Target(prepare(t.audio.float().cpu(), sr, max_seconds) * ((peak / loudest) if normalise else 1.), t.velocity, t.semitones, t.name))
+    graph = Graph(patch)
     keys = [k for k in graph.spec if not graph.locked(k)]
     if not keys:
         raise ValueError("every parameter is locked; nothing to learn")
-    loss_fn = SpectralLoss(target.to(device))
+    problem = fine = Problem(graph, ready, sr, device)
+    # Explore at half the sample rate, where everything costs half as much, then
+    # switch to the real one once the population has been thinned.
+    coarse = Problem(graph, [Target(resample(t.audio, sr, sr // 2), t.velocity, t.semitones) for t in ready], sr // 2, device) \
+        if sr >= 32000 and population > 2 else fine
+    gen = torch.Generator().manual_seed(seed)
+    u = _initialise(problem, population, spread, gen, warm)
     opt = Adam(u, keys)
+    probed = [k for k in keys if graph.spec[k].phase]
+    smooth = [k for k in keys if k not in probed]
 
-    # Loss at fixed noise, so candidates are compared fairly.
-    def score():
-        with torch.no_grad():
-            s = loss_fn(graph.render(u, n, sr, seed=1))
-            return torch.nan_to_num(s, nan=math.inf)
+    def score():  # always the same noise, so candidates are compared fairly
+        return fine.loss(u, 1)
 
     s = score()
+    if not torch.isfinite(s).any():
+        raise ValueError("this patch does not produce usable sound; check its modules for NaNs")
     start = best_loss = s.min().item()
-    best_u = {k: v[s.argmin()][None].clone() for k, v in u.items()}
+    best = {k: v[s.argmin()][None].clone() for k, v in u.items()}
 
     def snapshot(step, done=False):
-        with torch.no_grad():
-            audio = graph.render(best_u, n, sr, seed=1)[0].cpu()
-        return Progress(step, steps, best_loss, start, len(s), graph.to_patch(best_u), audio, done)
+        audio = [torch.from_numpy(fine.render(best, k, 1)[0]) for k in range(len(ready))]
+        return Progress(step, steps, best_loss, start, len(s), graph.to_patch(best), audio, done)
 
     yield snapshot(0)
-    cuts = {steps // 5: max(1, population // 2), steps * 2 // 5: max(1, population // 4),
-            steps * 3 // 5: max(1, population // 8)}
-    probed = [k for k in keys if probe and graph.spec[k].phase]
-    smooth = [k for k in keys if k not in probed]
+    cuts = {steps // 6: max(1, population // 2), steps // 3: max(1, population // 4), steps * 3 // 5: max(1, population // 8)}
     for step in range(1, steps + 1):
         # Transport steers early on, then fades so the precise loss has the last word.
-        w = transport * max(0., 1 - step / (0.5 * steps))
-        cosine = 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * step / steps))
+        problem = coarse if step <= steps // 3 else fine
+        w = transport * max(0., 1 - step / (0.4 * steps))
+        noise = int(torch.randint(2, 1 << 30, (), generator=gen))
         grads, lrs = {}, {}
-        noise = int(torch.randint(1 << 30, (), generator=gen))
         if smooth:
-            for k in smooth:
-                u[k].requires_grad_(True)
-            loss = loss_fn(graph.render(u, n, sr, seed=noise), w)
-            # Candidates share no parameters, so the gradient of the sum is each one's own.
-            total = torch.nan_to_num(loss, 0., 0., 0.).sum()
-            grads.update(zip(smooth, torch.autograd.grad(total, [u[k] for k in smooth], allow_unused=True)))
-            lrs.update(dict.fromkeys(smooth, lr * min(1., step / 10) * cosine))
-            u = {k: v.detach() for k, v in u.items()}
+            grads.update(problem.gradient(u, smooth, noise, w))
+            cosine = 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * step / steps))
+            lrs.update(dict.fromkeys(smooth, lr * min(1., step / 8) * cosine))
         if probed:
             reach = PROBE_START * (PROBE_END / PROBE_START) ** (step / steps)
-            sign = {k: (torch.randint(0, 2, u[k].shape, generator=gen) * 2. - 1).to(device) for k in probed}
-            with torch.no_grad():
-                both = {k: torch.cat([v + reach * sign[k], v - reach * sign[k]]) if k in sign else torch.cat([v, v])
-                        for k, v in u.items()}
-                up, down = loss_fn(graph.render(both, n, sr, seed=noise), w).chunk(2)
-            slope = (up - down) / (2 * reach)
+            sign = {k: torch.randint(0, 2, u[k].shape, generator=gen) * 2. - 1 for k in probed}
+            both = {k: torch.cat([v + reach * sign[k], v - reach * sign[k]]) if k in sign else torch.cat([v, v]) for k, v in u.items()}
+            up, down = problem.loss(both, noise, w).chunk(2)
+            slope = torch.nan_to_num((up - down) / (2 * reach), 0., 0., 0.)
             for k in probed:
                 grads[k] = slope.view(-1, *[1] * (u[k].dim() - 1)) * sign[k]
                 lrs[k] = 0.5 * reach
@@ -189,7 +233,7 @@ def fit(patch, target, sr=22050, steps=400, population=16, lr=0.06, spread=0.7, 
             s = score()
             if s.min().item() < best_loss:
                 best_loss = s.min().item()
-                best_u = {k: v[s.argmin()][None].clone() for k, v in u.items()}
+                best = {k: v[s.argmin()][None].clone() for k, v in u.items()}
             if step in cuts and cuts[step] < len(s):
                 idx = s.argsort()[:cuts[step]]
                 u = {k: v[idx] for k, v in u.items()}

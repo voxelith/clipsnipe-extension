@@ -1,0 +1,30 @@
+// family: fm
+// Sine operator with feedback. Patch one into another's pm input to stack them.
+processor FMOp
+{
+    input event float trigger;
+    input stream float pm;
+    input value float pitch;
+    input stream float freq [[ name: "Frequency", min: 10, max: 12000, init: 200, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input stream float index [[ name: "Index", min: 0, max: 16, init: 2 ]];
+    input value float feedback [[ name: "Feedback", min: 0, max: 1.5, init: 0 ]];
+    input stream float level [[ name: "Level", min: 0, max: 1, init: 1 ]];
+    output stream float out;
+
+    float phase, y1, y2;
+
+    event trigger (float v) { phase = 0; y1 = 0; y2 = 0; }
+
+    void main()
+    {
+        loop
+        {
+            phase = fmod (phase + freq * pitch * float (processor.period), 1.0f);
+            let y = sin (float (twoPi) * phase + index * pm + feedback * 0.5f * (y1 + y2));
+            y2 = y1;
+            y1 = y;
+            out <- y * level;
+            advance();
+        }
+    }
+}

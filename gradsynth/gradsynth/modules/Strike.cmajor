@@ -1,0 +1,34 @@
+// family: exciter
+// Mallet or stick contact: a raised-cosine knock plus grit. Harder hits are shorter and brighter.
+processor Strike
+{
+    input event float trigger;
+    input value float contact [[ name: "Contact", min: 0.05, max: 20, init: 1, log: true, unit: "ms" ]];
+    input value float velHard [[ name: "Vel > hardness", min: 0, max: 1, init: 0.4 ]];
+    input value float velLevel [[ name: "Vel > level", min: 0, max: 1, init: 0.8 ]];
+    input value float grit [[ name: "Grit", min: 0, max: 1, init: 0.1 ]];
+    input value float level [[ name: "Level", min: 0.001, max: 2, init: 0.5, log: true ]];
+    output stream float out;
+
+    float velocity, phase = 1.0f;
+    std::random::RNG rng = std::random::RNG (processor.session + 11);
+
+    event trigger (float v) { velocity = v; phase = 0; }
+
+    void main()
+    {
+        loop
+        {
+            if (phase < 1.0f)
+            {
+                let width = contact * 0.001f * exp (velHard * 3.0f * (0.7f - velocity));
+                let shape = 0.5f - 0.5f * cos (float (twoPi) * phase);
+                // Constant impulse area, so hardness changes tone rather than loudness.
+                let gain = level * (1.0f - velLevel * (1.0f - velocity)) * min (1.0f, 0.0005f / width + 0.02f);
+                out <- gain * shape * (1.0f + grit * 4.0f * rng.getBipolar());
+                phase += float (processor.period) / width;
+            }
+            advance();
+        }
+    }
+}

@@ -5,6 +5,17 @@ import numpy as np
 import torch
 
 
+def read(path, sr):
+    """Mono float32 tensor from any format pedalboard can open, or PCM WAV without it."""
+    try:
+        from pedalboard.io import AudioFile
+    except ImportError:
+        return read_wav(path, sr)
+    with AudioFile(str(path)) as f:
+        x, rate = f.read(f.frames), f.samplerate
+    return resample(torch.from_numpy(x.mean(0).copy()), int(rate), sr)
+
+
 def read_wav(path_or_file, sr):
     """Mono float32 tensor at `sr`. PCM 8/16/24/32-bit only."""
     with wave.open(path_or_file, "rb") as w:
@@ -33,7 +44,7 @@ def resample(x, src, dst):
 
 def write_wav(path_or_file, x, sr):
     x = x.detach().cpu().numpy()
-    x = x / max(1.0, float(np.abs(x).max()) / 0.98)
+    x = np.nan_to_num(x) / max(1.0, float(np.abs(np.nan_to_num(x)).max(initial=0)) / 0.98)
     with wave.open(path_or_file, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -83,13 +94,63 @@ def detect_pitch(x, sr, lo=40., hi=2000.):
     return float(np.median(f)), float(np.clip(np.median(c), 0, 1))
 
 
-def spectral_peaks(x, sr, count):
-    """The `count` strongest spectral peaks as (Hz, relative amplitude)."""
-    n = 1 << (len(x) - 1).bit_length()
-    m = torch.fft.rfft(x * torch.hann_window(len(x)), n).abs()
-    m[:int(30 * n / sr)] = 0
-    gap = max(1, int(15 * n / sr))  # peaks closer than 15 Hz count as one
-    top = torch.nn.functional.max_pool1d(m[None, None], 2 * gap + 1, 1, gap)[0, 0]
-    idx = ((m == top) & (m > 1e-3 * m.max())).nonzero()[:, 0]
-    idx = idx[m[idx].argsort(descending=True)[:count]]
-    return idx * sr / n, m[idx] / m.max()
+def _slope_t60(level_db, dt):
+    """T60 from a level curve, fitted from its peak down to 45 dB below."""
+    k = int(level_db.argmax())
+    y = level_db[k:]
+    stop = np.nonzero(y < y[0] - 45)[0]
+    y = y[:max(4, int(stop[0]) if len(stop) else len(y))]
+    if len(y) < 3:
+        return 0.05
+    slope = np.polyfit(np.arange(len(y)) * dt, y, 1)[0]
+    return float(np.clip(-60 / slope if slope < -1e-3 else 20., 0.02, 20.))
+
+
+def partials(x, sr, count):
+    """The strongest partials as (Hz, starting amplitude 0..1, T60), strongest first."""
+    n = 1 << max(12, (min(len(x), 2 * sr) - 1).bit_length())
+    # Skip the first few ms so the broadband strike does not hide the ringing modes.
+    y = x[min(int(0.008 * sr), len(x) // 4):][:n]
+    m = torch.fft.rfft(y * torch.hann_window(2 * len(y))[len(y):], n).abs()
+    f = torch.arange(len(m)) * sr / n
+    m[f < 25] = 0
+    peaks = []
+    left = m.clone()
+    for _ in range(count):
+        k = int(left.argmax())
+        if left[k] < 1e-3 * m.max() or left[k] <= 0:
+            break
+        a, b, c = [float(v) for v in torch.log(m[max(k - 1, 0):k + 2] + 1e-9)] if 0 < k < len(m) - 1 else (0, 0, 0)
+        shift = 0.5 * (a - c) / (a - 2 * b + c) if a - 2 * b + c < -1e-9 else 0.
+        peaks.append(((k + max(-1, min(1, shift))) * sr / n, float(m[k])))
+        left[(f - f[k]).abs() < max(12., 0.02 * float(f[k]))] = 0
+    if not peaks:
+        return np.zeros((0, 3))
+    size = 2048
+    if len(x) < 2 * size:
+        x = torch.nn.functional.pad(x, (0, 2 * size - len(x)))
+    S = torch.stft(x, size, 256, window=torch.hann_window(size), return_complex=True).abs().numpy()
+    out = []
+    for hz, _ in peaks:
+        curve = 20 * np.log10(S[min(round(hz * size / sr), size // 2)] + 1e-7)
+        out.append((hz, 10 ** (curve.max() / 20) * 4 / size, _slope_t60(curve, 256 / sr)))
+    out = np.array(out)
+    out[:, 1] /= max(1e-9, out[:, 1].max())
+    return out
+
+
+def bands(x, sr, count=10):
+    """Level (0..1) and T60 in the frequency bands that NoiseBands uses."""
+    size = 512
+    x = torch.nn.functional.pad(x, (0, max(0, 4 * size - len(x))))
+    S = torch.stft(x, size, 128, window=torch.hann_window(size), return_complex=True).abs().numpy() ** 2
+    f = np.arange(size // 2 + 1) * sr / size
+    centre = 60 * np.exp(np.arange(count) * 0.6206)
+    level, t60 = [], []
+    for c in centre:
+        near = np.abs(f - c) <= max(c * 0.31, sr / size / 2)
+        curve = 10 * np.log10(S[near].mean(0) + 1e-14) if near.any() else np.full(S.shape[1], -140.)
+        level.append(curve.max())
+        t60.append(_slope_t60(curve, 128 / sr))
+    level = np.array(level)
+    return 10 ** ((level - level.max()) / 20), np.array(t60)

@@ -1,1 +1,1 @@
-"""A modular synthesizer whose every parameter can be learned by gradient descent."""
+"""Percussion synthesis whose parameters are learned from recordings and plugins."""

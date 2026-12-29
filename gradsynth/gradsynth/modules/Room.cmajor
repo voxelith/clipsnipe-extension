@@ -1,0 +1,48 @@
+// family: effect
+// Eight-line feedback delay network, from tight booth to cathedral. Mono.
+processor Room
+{
+    input stream float in;
+    input value float size [[ name: "Size", min: 0.1, max: 3, init: 1, log: true, phase: true ]];
+    input value float decay [[ name: "Decay (T60)", min: 0.1, max: 15, init: 2, log: true, unit: "s" ]];
+    input value float damping [[ name: "Damping", min: 0.01, max: 0.95, init: 0.4 ]];
+    input value float predelay [[ name: "Predelay", min: 0.1, max: 120, init: 8, log: true, unit: "ms", phase: true ]];
+    input value float mix [[ name: "Mix", min: 0.001, max: 1, init: 0.2, log: true ]];
+    output stream float out;
+
+    let times = float[8] (0.02973f, 0.03371f, 0.03719f, 0.04111f, 0.04437f, 0.04903f, 0.05317f, 0.05861f);
+    float[8][16384] lines;
+    float[16384] pre;
+    float[8] low;
+    wrap<16384> pos;
+
+    void main()
+    {
+        let fs = float (processor.frequency);
+
+        loop
+        {
+            pre[pos] = in;
+            let feed = pre.readLinearInterpolated (float (pos) - min (predelay * 0.001f * fs, 16000.0f) + 16384.0f);
+            float[8] x;
+            float sum;
+
+            for (wrap<8> i)
+            {
+                let delay = min (times[i] * size * fs, 16000.0f);
+                let y = lines[i].readLinearInterpolated (float (pos) - delay + 16384.0f);
+                low[i] = y + damping * (low[i] - y);
+                x[i] = low[i] * exp (-6.9078f * delay / (fs * decay));
+                sum += x[i];
+            }
+
+            // Householder feedback matrix: lossless mixing at the cost of one sum.
+            for (wrap<8> i)
+                lines[i][pos] = feed + x[i] - 0.25f * sum;
+
+            ++pos;
+            out <- in + mix * 0.7f * (x[0] - x[1] + x[2] - x[3] + x[4] - x[5] + x[6] - x[7]);
+            advance();
+        }
+    }
+}

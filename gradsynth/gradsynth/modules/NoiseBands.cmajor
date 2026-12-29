@@ -1,0 +1,61 @@
+// family: subtractive
+// Noise split into 10 bands, each with its own level and decay. Rattles, skins, sizzle, air.
+processor NoiseBands
+{
+    input event float trigger;
+    input value float attack [[ name: "Attack", min: 0.0002, max: 1, init: 0.0005, log: true, unit: "s" ]];
+    input value float velBright [[ name: "Vel > bright", min: 0, max: 2, init: 0.5 ]];
+    input value float level [[ name: "Level", min: 0.001, max: 2, init: 0.3, log: true ]];
+    input value float<10> amps [[ name: "Band levels", min: 0.0003, max: 1, init: 0.2, log: true, learn: "bands.amp" ]];
+    input value float<10> decays [[ name: "Band decays (T60)", min: 0.005, max: 12, init: 0.4, spacing: 0.85, log: true, unit: "s", learn: "bands.t60" ]];
+    output stream float out;
+
+    float[10] low, band, env, fall, g, d;
+    float velocity, time = 1000.0f;
+    bool struck;
+    std::random::RNG rng = std::random::RNG (processor.session + 77);
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    void strike()
+    {
+        struck = false;
+        time = 0;
+
+        for (wrap<10> i)
+        {
+            // Band centres run from 60 Hz to 16 kHz.
+            let centre = min (60.0f * exp (float (i) * 0.6206f), 0.45f * float (processor.frequency));
+            g[i] = tan (float (pi * processor.period) * centre);
+            d[i] = 1.0f / (1.0f + g[i] * (g[i] + 0.7f));
+            env[i] = amps[i] * pow (1.0f + centre / 500.0f, -velBright * (1.0f - velocity));
+            fall[i] = exp (-6.9078f / (decays[i] * float (processor.frequency)));
+        }
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (struck) strike();
+
+            let white = rng.getBipolar();
+            float sum;
+
+            for (wrap<10> i)
+            {
+                let hp = (white - (0.7f + g[i]) * band[i] - low[i]) * d[i];
+                let bp = g[i] * hp + band[i];
+                band[i] = g[i] * hp + bp;
+                let lp = g[i] * bp + low[i];
+                low[i] = g[i] * bp + lp;
+                sum += bp * env[i];
+                env[i] *= fall[i];
+            }
+
+            out <- level * velocity * sum * min (time / attack, 1.0f);
+            time += float (processor.period);
+            advance();
+        }
+    }
+}

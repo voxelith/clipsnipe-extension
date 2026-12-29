@@ -1,0 +1,23 @@
+// family: control
+// Sine LFO, restarted on each hit. Output -1 to 1.
+processor LFO
+{
+    input event float trigger;
+    input stream float rate [[ name: "Rate", min: 0.05, max: 60, init: 4, log: true, unit: "Hz", phase: true ]];
+    input value float offset [[ name: "Phase", min: 0, max: 1, init: 0 ]];
+    output stream float out;
+
+    float phase;
+
+    event trigger (float v) { phase = 0; }
+
+    void main()
+    {
+        loop
+        {
+            out <- sin (float (twoPi) * (phase + offset));
+            phase = fmod (phase + rate * float (processor.period), 1.0f);
+            advance();
+        }
+    }
+}

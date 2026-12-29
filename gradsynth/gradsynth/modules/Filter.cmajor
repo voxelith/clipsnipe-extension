@@ -1,0 +1,28 @@
+// family: subtractive
+// Resonant state-variable filter, sweeping from lowpass through bandpass to highpass.
+processor Filter
+{
+    input stream float in;
+    input stream float cutoff [[ name: "Cutoff", min: 20, max: 18000, init: 1500, log: true, unit: "Hz" ]];
+    input value float q [[ name: "Resonance", min: 0.5, max: 20, init: 0.8, log: true ]];
+    input value float mode [[ name: "LP > BP > HP", min: 0, max: 2, init: 0 ]];
+    output stream float out;
+
+    float ic1, ic2;
+
+    void main()
+    {
+        loop
+        {
+            let g = tan (float (pi * processor.period) * min (cutoff, 0.45f * float (processor.frequency)));
+            let k = 1.0f / q;
+            let hp = (in - (k + g) * ic1 - ic2) / (1.0f + g * (g + k));
+            let bp = g * hp + ic1;
+            let lp = g * bp + ic2;
+            ic1 = g * hp + bp;
+            ic2 = g * bp + lp;
+            out <- lp * max (1.0f - mode, 0.0f) + k * bp * (1.0f - abs (mode - 1.0f)) + hp * max (mode - 1.0f, 0.0f);
+            advance();
+        }
+    }
+}

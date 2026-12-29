@@ -1,0 +1,37 @@
+// family: subtractive
+// Falling sine with drive: kicks, sub drops and trailer booms.
+processor Boom
+{
+    input event float trigger;
+    input value float pitch;
+    input value float freq [[ name: "End frequency", min: 15, max: 400, init: 45, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float sweep [[ name: "Sweep", min: 0, max: 6, init: 2, unit: "oct", phase: true ]];
+    input value float sweepTime [[ name: "Sweep time", min: 0.002, max: 2, init: 0.03, log: true, unit: "s", phase: true ]];
+    input value float attack [[ name: "Attack", min: 0.0002, max: 0.5, init: 0.001, log: true, unit: "s" ]];
+    input value float decay [[ name: "Decay (T60)", min: 0.03, max: 12, init: 1, log: true, unit: "s" ]];
+    input value float drive [[ name: "Drive", min: 0.05, max: 20, init: 0.5, log: true ]];
+    input value float velSweep [[ name: "Vel > sweep", min: 0, max: 1, init: 0.3 ]];
+    input value float level [[ name: "Level", min: 0.001, max: 2, init: 0.7, log: true ]];
+    output stream float out;
+
+    float velocity, time = 1000.0f, phase;
+
+    event trigger (float v) { velocity = v; time = 0; phase = 0; }
+
+    void main()
+    {
+        let dt = float (processor.period);
+
+        loop
+        {
+            let octaves = sweep * (1.0f - velSweep * (1.0f - velocity)) * exp (-time / sweepTime);
+            phase += freq * pitch * exp (0.693147f * octaves) * dt;
+            if (phase >= 1.0f) phase -= 1.0f;
+            let env = min (time / attack, 1.0f) * exp (-6.9078f * time / decay);
+            // Driving the enveloped signal lets the harmonics die away first, as a real head does.
+            out <- level * velocity * tanh (drive * env * sin (float (twoPi) * phase)) / tanh (max (drive, 0.05f));
+            time += dt;
+            advance();
+        }
+    }
+}

@@ -1,0 +1,13 @@
+// family: utility
+// The patch's output.
+processor Out
+{
+    input stream float in;
+    input value float level [[ name: "Level", min: 0.001, max: 8, init: 0.7, log: true, learn: "level" ]];
+    output stream float out;
+
+    void main()
+    {
+        loop { out <- in * level; advance(); }
+    }
+}

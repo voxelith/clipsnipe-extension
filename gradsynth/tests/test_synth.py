@@ -1,189 +1,351 @@
-import math
+"""Run `python -m gradsynth setup` first. The first run also compiles every patch."""
+import ctypes
+import http.client
+import json
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer
 
 import numpy as np
 import pytest
 import torch
 
-from gradsynth import presets
-from gradsynth.audio import detect_pitch, read_wav, write_wav
-from gradsynth.fit import fit
-from gradsynth.graph import Graph, PatchError, render_patch
+from gradsynth import dataset, presets
+from gradsynth.audio import bands, detect_pitch, partials, read_wav, write_wav
+from gradsynth.cmajor import NATIVE, CmajorError, cxx, generate
+from gradsynth.fit import Target, fit
+from gradsynth.graph import CUSTOM_TEMPLATE, Graph, PatchError, builtin, custom, export_patch, render_patch
 from gradsynth.loss import SpectralLoss
-from gradsynth.nodes import NODES, Ctx, P, svf_response
+from gradsynth.presets import _e, _n
+from gradsynth.server import App, make_handler
 
-SR = 22050
-
-
-def run(name, inputs, n=SR, sr=SR, **params):
-    t = NODES[name]
-    p = {k: torch.tensor(params.get(k, s.default), dtype=torch.float32)[None] for k, s in t.params.items()}
-    p = {k: v if v.dim() > 1 else v[:, None] for k, v in p.items()}
-    return t.fn(Ctx(sr, n, 1, torch.device("cpu"), n / sr), p, inputs)
+SR = 44100
 
 
-def peak_hz(x, lo, hi, sr=SR):
-    n = 1 << 18
-    m = torch.fft.rfft(x * torch.hann_window(len(x)), n).abs()
-    a, b = int(lo * n / sr), int(hi * n / sr)
-    return (a + int(m[a:b].argmax())) * sr / n
+def patch(*nodes, edges):
+    return dict(nodes=[*nodes, _n("out", "Out", 0, 0, level=1.)], edges=list(edges))
 
 
-def impulse(n=SR):
-    x = torch.zeros(1, n)
-    x[0, 0] = 1
-    return x
+def solo(type, **params):
+    """One module into Out, struck if it wants striking, fed noise if it wants a signal."""
+    m = builtin()[type]
+    nodes, edges = [_n("x", type, 0, 0, **params)], [_e("x", "out.in")]
+    if m.inputs:
+        nodes.append(_n("src", "Strike" if type in ("String", "Membrane", "Modal") else "NoiseBands", 0, 0))
+        edges += [_e("src", f"x.{i}") for i in m.inputs]
+    return patch(*nodes, edges=edges)
+
+
+def ring_peaks(x, count=8):
+    return np.sort(partials(x, SR, count)[:, 0])
 
 
 @pytest.mark.parametrize("name", presets.PRESETS)
-def test_every_parameter_gets_a_finite_gradient(name):
-    g = Graph(presets.get(name))
-    torch.manual_seed(0)
-    u = {k: (v.expand(3, *v.shape[1:]) + 0.3 * torch.randn(3, *v.shape[1:])).requires_grad_() for k, v in g.initial().items()}
-    n = SR // 2
-    x = g.render(u, n, SR)
-    assert x.shape == (3, n) and x.isfinite().all() and x.abs().max() > 1e-3
-    loss = SpectralLoss(torch.sin(torch.arange(n) * 0.1))(x, 1.)
-    grads = torch.autograd.grad(loss.sum(), list(u.values()), allow_unused=True)
-    dead = {f"{i}.index" for i in g.of_type("FMOp") if "pm" not in g.incoming[i]}
-    dead |= {f"{i}.gain_{k}" for i in g.of_type("Mixer") for k in "abcd" if k not in g.incoming[i]}
-    for k, gr in zip(u, grads):
-        if k in dead:
+def test_presets_render_at_a_sane_level(name):
+    x = render_patch(presets.get(name), 3)
+    assert x.isfinite().all() and 0.5 < x.abs().max() < 1.2
+
+
+def check_gradients(p, seconds=0.12):
+    """Exact gradients against central differences in a 64-bit build."""
+    g = Graph(p)
+    v = g.values()
+    frames = int(seconds * SR)
+    adjoint = np.random.default_rng(0).standard_normal((1, frames)).astype(np.float32)
+    grads = g.library.pullback(v, adjoint, SR, np.arange(g.size))[0]
+    assert np.isfinite(grads).all()
+    reference = g._build(precise=True)
+    checked = 0
+    for key, q in g.spec.items():
+        if q.kind != "float":
             continue
-        assert gr is not None and gr.isfinite().all(), k
-        # hold/release only matter if note-off falls inside the clip
-        if k.split(".")[1] not in ("hold", "release"):
-            assert gr.abs().sum() > 0, k
+        for j in {0, (q.size or 1) - 1}:
+            k = g.offset[key] + j
+            h = max(abs(v[0, k]), 0.05 * (q.hi - q.lo) if not q.log else 0) * (1e-5 if q.phase else 1e-3)
+            both = np.repeat(v, 2, 0)
+            both[:, k] += [h, -h]
+            y = reference.render(both, frames, SR).astype(float)
+            step = float(both[0, k]) - float(both[1, k])
+            fd = ((y[0] - y[1]) @ adjoint[0].astype(float)) / step
+            # The output is 32-bit, which limits how well a difference can be measured.
+            noise = 6e-8 * np.abs(y).max() * np.sqrt(frames) / step
+            # A random projection can cancel to near zero, so judge the error against
+            # the size of the derivative signal itself.
+            scale = np.sqrt((((y[0] - y[1]) / step) ** 2).sum())
+            assert abs(fd - grads[k]) <= 0.03 * scale + 8 * noise, (key, j, fd, grads[k], scale)
+            checked += abs(fd) > 20 * noise
+    assert checked
 
 
-@pytest.mark.parametrize("f0", [82.4, 440., 1500.])
-@pytest.mark.parametrize("damping", [0.05, 0.7])
-def test_string_is_in_tune(f0, damping):
-    y = run("String", {"pitch": torch.tensor([[f0]]), "in": impulse()}, damping=damping, stiffness=1e-6, t60=4.)[0]
-    # A very dull, high string hits the loop-gain limit; its broad resonance leans a few cents flat.
-    assert abs(1200 * math.log2(peak_hz(y, f0 * .8, f0 * 1.2) / f0)) < 8
+@pytest.mark.parametrize("type", [k for k in builtin() if k not in ("Out", "Room")])
+def test_module_gradients_are_exact(type):
+    check_gradients(solo(type))
 
 
-def test_string_stiffness_and_t60():
-    f0, B, t60 = 220., 1e-3, 1.
-    y = run("String", {"pitch": torch.tensor([[f0]]), "in": impulse()}, damping=0.05, stiffness=B, t60=t60)[0]
-    for k in (2, 5, 8):
-        want = k * f0 * math.sqrt(1 + B * k * k)
-        assert abs(peak_hz(y, want - 60, want + 60) - want) < 3
-    # Isolate the fundamental and measure its decay.
-    t = torch.arange(SR) / SR
-    z = y * torch.exp(-2j * math.pi * f0 * t)
-    w = SR // 10
-    a, b = z[w:2 * w].mean().abs(), z[6 * w:7 * w].mean().abs()
-    assert 20 * math.log10(b / a) == pytest.approx(-60 * 0.5 / t60, abs=2)
+def test_table_parameters_arrive_whole():
+    freqs = [200. * 1.31 ** k for k in range(8)] + [9000.] * 16
+    x = render_patch(solo("Modal", freqs=freqs, amps=[1.] * 8 + [0.001] * 16, decays=[4.] * 24, hit=1.), 2)
+    assert np.allclose(ring_peaks(x), freqs[:8], rtol=0.004)
+    g = Graph(solo("Modal", freqs=freqs))
+    d = g.library.pullback(g.values(), np.ones((1, 4000), np.float32), SR, np.arange(g.offset["x.amps"], g.offset["x.amps"] + 8))[0]
+    assert (np.abs(d) > 0).all() and len(np.unique(d)) == 8
 
 
-def test_string_matches_sample_by_sample_loop():
-    """The frequency-domain waveguide equals a literal delay loop."""
-    n, D, b = 8000, 100, 0.3
-    w0 = 2 * math.pi / D
-    # Pick f0 so the loop's explicit delay comes out as an integer.
-    f0 = None
-    for _ in range(50):
-        delay = math.atan2(b * math.sin(w0), 1 - b * math.cos(w0)) / w0
-        w0 = 2 * math.pi / (D + delay)
-    f0 = w0 * SR / (2 * math.pi)
-    t60 = 0.5
-    y = run("String", {"pitch": torch.tensor([[f0]]), "in": impulse(n)}, n=n, damping=b, stiffness=0., t60=t60,
-            pick=0.5, level=1.)[0].numpy()
-    gain = 10 ** (-3 / (t60 * f0)) / ((1 - b) / math.sqrt(1 - 2 * b * math.cos(w0) + b * b))
-    ref, lp = np.zeros(n), 0.
-    for i in range(n):
-        lp = (1 - b) * (ref[i - D] if i >= D else 0.) + b * lp
-        ref[i] = (i == 0) - (i == D // 2) + gain * lp
-    assert np.abs(y - ref).max() < 0.01
+def test_membrane_has_the_modes_of_a_drum_head():
+    x = render_patch(solo("Membrane", freq=100., decay=6., damping=0.1, spread=1., hit=1., glide=0.), 2)
+    f = ring_peaks(x, 10)
+    for ratio in (1., 1.594, 2.136):  # zeros of Bessel functions, relative to the first
+        assert np.abs(f / 100 - ratio).min() < 0.02, f
 
 
-@pytest.mark.parametrize("mode", [0., 1., 2.])
-def test_filter_matches_its_response(mode):
-    n = 8192
-    x = torch.zeros(1, n)
-    x[0, n // 2] = 1
-    y = run("Filter", {"in": x}, n=n, cutoff=1000., q=4., mode=mode)[0]
-    H = svf_response(torch.arange(n // 2 + 1) * SR / n, torch.tensor([1000.]), torch.tensor([4.]), torch.tensor([mode]), SR)
-    err = (torch.fft.rfft(y).abs() - H.abs()).abs()
-    assert err.max() < 0.02 * H.abs().max()
+def test_pitch_and_velocity():
+    p = solo("Boom", freq=110., sweep=0., decay=3.)
+    for semi in (0, 12):
+        assert detect_pitch(render_patch(p, 1, semitones=semi), SR, 40.)[0] == pytest.approx(110 * 2 ** (semi / 12), rel=0.01)
+    assert render_patch(p, 0.5, velocity=0.3).abs().max() < 0.6 * render_patch(p, 0.5).abs().max()
+    assert render_patch(p, 0.2, velocity=0).abs().max() < 1e-4
 
 
-def test_filter_passes_audio_unchanged_when_open():
-    x = torch.randn(1, 5000) * 0.1
-    y = run("Filter", {"in": x}, n=5000, cutoff=16000., q=0.7, mode=0., sr=96000)
-    # Compare far below cutoff, where the filter's own phase shift is negligible.
-    low = torch.fft.rfft(y - x)[0, :20].abs().max() / torch.fft.rfft(x)[0, :20].abs().max()
-    assert low < 0.05
+def test_noise_is_repeatable_per_seed():
+    p = solo("NoiseBands")
+    a, b, c = (render_patch(p, 0.2, seed=s) for s in (1, 1, 2))
+    assert torch.equal(a, b) and not torch.allclose(a, c, atol=1e-3)
 
 
-def test_osc_aliasing_is_low():
-    f = 1234.
-    y = run("Osc", {"pitch": torch.tensor([[f]])}, shape=0.)[0]
-    m = torch.fft.rfft(y * torch.hann_window(SR)).abs()
-    k = torch.arange(len(m))
-    near = ((k + f / 2) % f - f / 2).abs() < 6
-    # Audible aliases (below the fundamental) at least 40 dB under it.
-    assert m[20:int(f) - 10].max() < 0.01 * m[int(f)]
-    assert m[near].pow(2).sum() > 0.99 * m.pow(2).sum()
+# ---- custom modules
+
+def test_custom_template_and_ports():
+    m = custom(CUSTOM_TEMPLATE)
+    assert m.inputs == ("in",) and m.params["depth"].mod and m.params["freq"].phase and not m.params["decay"].mod
+    n = _n("c", "Custom", 0, 0)
+    n["code"] = CUSTOM_TEMPLATE
+    check_gradients(patch(n, edges=[_e("c", "out.in")]))
 
 
-def test_fm_sidebands_are_bessel():
-    sr = SR
-    pitch = torch.tensor([[1000.]])
-    mod = run("FMOp", {"pitch": pitch, "pm": None}, ratio=0.25, feedback=0.)
-    y = run("FMOp", {"pitch": pitch, "pm": mod}, index=2., feedback=0.)[0]
-    m = torch.fft.rfft(y).abs() / (sr / 2)
-    for hz, j in [(1000, 0.2239), (1250, 0.5767), (1500, 0.3528)]:  # J0..J2(2)
-        assert float(m[hz]) == pytest.approx(j, abs=0.01)
+def test_custom_tables_outputs_and_modulation():
+    code = """processor Two {
+        input event float trigger;
+        input value float[4] lev [[ min: 0, max: 1, init: 0.5 ]];
+        input stream float m [[ min: 0, max: 1, init: 0 ]];
+        output stream float a; output stream float b;
+        void main() { loop { a <- lev[0] + 10.0f * lev[3]; b <- m; advance(); } } }"""
+    src = _n("s", "Custom", 0, 0, lev=[0.1, 0., 0., 0.2], m=0.25)
+    dst = _n("d", "Custom", 0, 0, m=0.)
+    src["code"] = dst["code"] = code
+    edges = [{"from": "s", "output": "b", "to": "d", "port": "m", "amount": 0.5}, {"from": "d", "output": "b", "to": "out", "port": "in"},
+             {"from": "s", "output": "a", "to": "out", "port": "in"}]
+    x = render_patch(patch(src, dst, edges=edges), 0.1)
+    assert x[100:].numpy() == pytest.approx(2.1 + 0.125, abs=1e-3)
 
 
-def test_params_round_trip():
-    for t in NODES.values():
-        for p in t.params.values():
-            for v in np.linspace(0.1, 0.9, 5):
-                v = p.lo * (p.hi / p.lo) ** v if p.log else p.lo + v * (p.hi - p.lo)
-                assert float(p.to_value(p.from_value(v))) == pytest.approx(v, rel=1e-3, abs=1e-3)
-
-
-@pytest.mark.parametrize("f0", [55., 220., 880.])
-def test_pitch_detection(f0):
-    t = torch.arange(SR) / SR
-    x = sum(torch.sin(2 * math.pi * f0 * k * t + k) / k for k in range(1, 8))
-    f, conf = detect_pitch(x, SR)
-    assert f == pytest.approx(f0, rel=0.005) and conf > 0.9
-
-
-def test_wav_round_trip(tmp_path):
-    x = torch.sin(torch.arange(SR) * 0.05) * 0.5
-    write_wav(str(tmp_path / "a.wav"), x, SR)
-    assert (read_wav(str(tmp_path / "a.wav"), SR) - x).abs().max() < 1e-3
-    up = read_wav(str(tmp_path / "a.wav"), 44100)
-    assert len(up) == 44100 and (up[2000:-2000:2] - x[1000:-1000]).abs().max() < 0.01
+@pytest.mark.parametrize("code, message", [
+    ("processor X { output stream float out; void main() { loop { out <- nope; advance(); } } }", "Cannot find symbol 'nope'"),
+    ("processor X { input value float a [[ min: 1, max: 0 ]]; output stream float out; void main() { loop { out <- a; advance(); } } }", "min < max"),
+    ("processor X { output stream float<2> out; void main() { loop advance(); } }", "mono"),
+    ("not cmajor at all", "error"),
+])
+def test_custom_mistakes_are_explained(code, message):
+    with pytest.raises((CmajorError, PatchError), match=message):
+        custom(code)
 
 
 def test_bad_patches_are_rejected():
-    p = presets.get("fm")
-    p["edges"].append({"from": "car1", "to": "mod1", "port": "pm"})
-    with pytest.raises(PatchError, match="feedback loop"):
-        Graph(p)
-    p = presets.get("additive")
-    p["edges"] = p["edges"][1:]
-    with pytest.raises(PatchError, match="not connected"):
-        Graph(p)
+    loop = patch(_n("a", "Drive", 0, 0), _n("b", "Drive", 0, 0), edges=[_e("a", "b.in"), _e("b", "a.in"), _e("b", "out.in")])
+    for p, m in [(loop, "feedback"), (patch(edges=[_e("ghost", "out.in")]), "missing node"), (dict(nodes=[], edges=[]), "Out"),
+                 (patch(_n("a", "Boom", 0, 0), edges=[_e("a", "out.nope")]), "no input"), (patch(_n("a", "Zap", 0, 0), edges=[]), "unknown")]:
+        with pytest.raises(PatchError, match=m):
+            Graph(p)
+    with pytest.raises(PatchError, match="finite"):
+        render_patch(solo("Boom", freq=float("nan")), 0.1)
 
 
-def test_fit_recovers_pitch_from_a_wrong_start_and_respects_locks():
-    """No warm start: 200 -> 233 Hz has to come from the gradient alone."""
-    true = {**presets.get("additive"), "span": 0.5}
-    true["nodes"][0]["params"]["freq"] = 233.
-    target = render_patch(true, 0.5, SR)
-    start = presets.get("additive")
-    start["nodes"][0]["params"]["freq"] = 200.
-    start["nodes"][0]["lock"] = ["vib_rate", "vib_depth", "bend", "bend_time"]
-    start["nodes"][1]["lock"] = ["amps", "stretch"]
-    for r in fit(start, target, SR, steps=100, population=2, spread=0.05, warm=False, device="cpu"):
-        pass
-    assert r.done and r.loss < 0.5 * r.start_loss
-    assert r.patch["nodes"][0]["params"]["freq"] == pytest.approx(233., rel=0.005)
-    assert "vib_rate" not in r.patch["nodes"][0]["params"]
+# ---- export
+
+HARNESS = """
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+%s
+extern "C" void play (int note, int velocity, int frames, float* out) {
+    auto s = new Synth(); s->initialise (1, 44100.0);
+    %s
+    s->advance (1);
+    Synth::std_midi_Message m; m.message = (0x90 << 16) | (note << 8) | velocity; s->addEvent_midiIn (m);
+    for (int i = 0; i < frames; i += 512) { s->advance (512); std::memcpy (out + i, s->cmajIO.out.elements, 2048); }
+    delete s; }
+"""
+
+
+@pytest.mark.parametrize("name", ["taiko", "cymbal", "custom"])
+def test_exported_instrument_sounds_like_training(name, tmp_path):
+    if name == "custom":
+        n = _n("it's \"x\"", "Custom", 0, 0, depth=0.3)
+        n["code"] = CUSTOM_TEMPLATE
+        p = patch(n, edges=[_e(n["id"], "out.in")])
+    else:
+        p = presets.get(name)
+    f = export_patch(p, tmp_path, "9 Big hits!", root=48)
+    manifest = json.loads(f.read_text())
+    cpp, info = generate((tmp_path / manifest["source"]).read_text())
+    # Hosts apply `init` themselves, so do as they do.
+    c = {True: "true", False: "false"}
+    sets = "".join(f"{{ std::decay_t<decltype (s->cmajState._v_{e['endpointID']}.value)> v = {c.get(i, i) if isinstance(i, bool) else i}; s->_setValue_{e['endpointID']} (s->cmajState, v, 0); }}"
+                   for e in info["inputs"] if e.get("purpose") == "parameter" for i in [e["annotation"]["init"]])
+    (tmp_path / "h.cpp").write_text(HARNESS % (cpp[cpp.index("struct Synth"):], sets))
+    r = subprocess.run([*cxx(), "-std=c++17", "-O1", "-w", "-shared", "-fPIC", f"-I{NATIVE}", str(tmp_path / "h.cpp"), "-o", str(tmp_path / "h.so")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[:2000]
+    y = np.zeros(512 * 40, np.float32)
+    ctypes.CDLL(str(tmp_path / "h.so")).play(50, 100, len(y), y.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+    x = render_patch(p, 512 * 40 / SR + 1e-6, semitones=2, velocity=100 / 127).numpy()[:len(y)]
+    assert np.abs(x).max() > 0.01
+    # Fast-math differs between the builds, and phases drift apart slowly.
+    assert np.sqrt(np.mean((x - y) ** 2)) < 0.03 * np.sqrt(np.mean(x ** 2))
+
+
+# ---- learning
+
+def test_loss_prefers_the_target():
+    t = render_patch(presets.boom(), 1)
+    f = SpectralLoss(t, SR)
+    near = render_patch({**presets.boom()}, 1, semitones=0.5)
+    far = render_patch(presets.snap(), 1)
+    same, a, b = f(torch.stack([t, near, far]), 0.5).tolist()
+    assert same < 0.01 < a < b
+
+
+def test_analysis():
+    t = torch.arange(SR * 2) / SR
+    x = sum(a * torch.sin(2 * np.pi * f * t) * 10 ** (-3 * t / d) for f, a, d in [(220., 1., 1.), (571., 0.5, 0.5)])
+    p = partials(x, SR, 4)
+    assert p[0] == pytest.approx([220, 1, 1], rel=0.12) and p[1] == pytest.approx([571, 0.5, 0.5], rel=0.25)
+    level, t60 = bands(x, SR)
+    assert level.max() == 1 and np.isfinite(t60).all()
+    silence = torch.zeros(3000)
+    assert len(partials(silence, SR, 4)) == 0 and np.isfinite(bands(silence, SR)[0]).all()
+
+
+def test_fit_recovers_a_drum():
+    true = solo("Boom", freq=61., sweep=1.4, sweepTime=0.05, decay=0.6)
+    r = list(fit(solo("Boom"), render_patch(true, 0.8), steps=120, population=8, max_seconds=0.8, device="cpu"))[-1]
+    got = next(n for n in r.patch["nodes"] if n["id"] == "x")["params"]
+    assert r.done and r.loss < 0.35 * r.start_loss
+    assert got["freq"] == pytest.approx(61, rel=0.05) and got["decay"] == pytest.approx(0.6, rel=0.25)
+
+
+def test_velocity_layers_are_learned_together():
+    true = solo("Boom", freq=80., velSweep=1., sweep=2., decay=0.4)
+    targets = [Target(render_patch(true, 0.5, velocity=v), v) for v in (1., 0.4)]
+    first, *_, last = fit(solo("Boom", velSweep=0.1), targets, steps=60, population=4, max_seconds=0.5, device="cpu")
+    assert len(last.audio) == 2 and last.loss < 0.6 * first.loss
+    a, b = (x.abs().max() for x in last.audio)
+    assert b < 0.8 * a
+
+
+def test_locks_hold_and_input_is_untouched():
+    p = solo("Boom", freq=50.)
+    p["nodes"][0]["lock"] = ["freq"]
+    before = json.dumps(p)
+    r = list(fit(p, render_patch(solo("Boom", freq=90.), 0.3), steps=6, population=3, max_seconds=0.3, device="cpu"))[-1]
+    assert json.dumps(p) == before and r.patch["nodes"][0]["params"]["freq"] == 50.
+    assert r.patch["nodes"][0]["params"]["decay"] != before
+    for n in p["nodes"]:
+        n["lock"] = list(builtin()[n["type"]].params)
+    with pytest.raises(ValueError, match="locked"):
+        next(fit(p, torch.randn(4000), device="cpu"))
+
+
+@pytest.mark.parametrize("x", [torch.zeros(5000), torch.randn(60), torch.ones(3000)])
+def test_awkward_targets_do_not_break_learning(x):
+    try:
+        r = list(fit(solo("NoiseBands"), x, steps=4, population=3, device="cpu"))[-1]
+        assert np.isfinite(r.loss)
+    except ValueError as e:
+        assert str(e)
+
+
+# ---- datasets and server
+
+class FakePlugin:
+    """A 'plugin' made of one of our own modules."""
+    path, info = "fake.vst3", {"name": "Fake"}
+
+    def __init__(self):
+        self.v = {"tune": 0.5, "bypass": 0.}
+
+    def parameters(self):
+        return [dict(name=k, value=v, dull=k == "bypass", discrete=False) for k, v in self.v.items()]
+
+    def set(self, values):
+        self.v.update(values)
+
+    def state(self):
+        return ""
+
+    def render(self, sr, seconds, note, velocity):
+        return render_patch(solo("Boom", freq=40. + 60 * self.v["tune"], decay=0.2), seconds, sr, note - 60, velocity)
+
+
+def test_dataset_round_trip(tmp_path):
+    pytest.importorskip("pedalboard")
+    plug, d = FakePlugin(), tmp_path / "ds"
+    *_, (done, total, _) = dataset.generate(plug, d, notes=[60, 65], velocities=[1., 0.5], variations=3, seconds=0.3)
+    assert done == total == 12 and plug.v == {"tune": 0.5, "bypass": 0.}
+    meta = dataset.load(d)
+    assert meta["varied"] == ["tune"] and len({i["params"]["tune"] for i in meta["items"]}) == 3
+    t = dataset.targets(d, "0001", SR)
+    assert [(q.velocity, q.semitones) for q in t] == [(1., 0), (0.5, 0), (1., 5), (0.5, 5)]
+    with pytest.raises(ValueError, match="already"):
+        next(dataset.generate(plug, d))
+    seen = {g for g, *_ in dataset.learn(d, solo("Boom"), steps=3, population=2, max_seconds=0.2, device="cpu")}
+    assert seen == {"0000", "0001", "0002"} and "tune" in json.loads((d / "patches/0001.json").read_text())["learned"]["plugin_params"]
+    assert not list(dataset.learn(d, solo("Boom"), steps=3, device="cpu"))  # resumes
+
+
+def test_plain_folder_reads_velocity_from_names(tmp_path):
+    for n in ("boom_v127", "boom_v64", "clap"):
+        write_wav(str(tmp_path / f"{n}.wav"), torch.randn(500) * 0.1, SR)
+    items = dataset.load(tmp_path)["items"]
+    assert [(i["group"], round(i["velocity"] * 127)) for i in items] == [("boom", 127), ("boom", 64), ("clap", 127)]
+
+
+def test_wav_round_trip(tmp_path):
+    x = torch.sin(torch.arange(1000) * 0.1) * 0.5
+    write_wav(str(tmp_path / "a.wav"), x, SR)
+    assert torch.allclose(read_wav(str(tmp_path / "a.wav"), SR), x, atol=1e-3)
+
+
+@pytest.fixture
+def server():
+    s = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App("cpu", SR)))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    yield s.server_port
+    s.shutdown()
+
+
+def ask(port, method, path, body=None, **headers):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.request(method, path, body, headers)
+    r = c.getresponse()
+    return r.status, r.read()
+
+
+def test_server(server, tmp_path):
+    assert ask(server, "GET", "/")[0] == 200 and json.loads(ask(server, "GET", "/api/info")[1])["nodes"]["Boom"]
+    status, wav = ask(server, "POST", "/api/render", json.dumps({"patch": presets.boom(), "seconds": 0.2}))
+    assert status == 200 and wav[:4] == b"RIFF"
+    status, r = ask(server, "POST", "/api/describe", json.dumps({"code": "processor X {"}))
+    assert status == 400 and json.loads(r)["error"]
+    assert ask(server, "POST", "/api/render", "[1]")[0] == 400
+    assert ask(server, "GET", "/api/nope")[0] == 404 and ask(server, "GET", "/api/__init__")[0] == 404
+    # Anything that is not our own page is refused.
+    assert ask(server, "POST", "/api/describe", "{}", Origin="http://evil.example")[0] == 403
+    assert ask(server, "GET", "/api/info", Host="evil.example")[0] == 403
+    # Datasets only hand out their own files.
+    write_wav(str(tmp_path / "a.wav"), torch.randn(500) * 0.1, SR)
+    q = lambda f: ask(server, "POST", "/api/dataset/audio", json.dumps({"folder": str(tmp_path), "file": f}))[0]
+    assert q("a.wav") == 200 and q("../a.wav") == 400

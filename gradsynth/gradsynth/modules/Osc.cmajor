@@ -1,0 +1,45 @@
+// family: subtractive
+// Three detuned saw/pulse oscillators (polyBLEP). Braams and drones.
+processor Osc
+{
+    input event float trigger;
+    input value float pitch;
+    input stream float freq [[ name: "Frequency", min: 15, max: 4000, init: 55, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float detune [[ name: "Detune", min: 0, max: 50, init: 8, unit: "cents", phase: true ]];
+    input value float shape [[ name: "Saw > pulse", min: 0, max: 1, init: 0 ]];
+    input stream float width [[ name: "Pulse width", min: 0.05, max: 0.95, init: 0.5 ]];
+    input stream float level [[ name: "Level", min: 0, max: 1, init: 0.5 ]];
+    output stream float out;
+
+    float[3] phases = (0.0f, 0.33f, 0.71f);
+
+    event trigger (float v) { phases = (0.0f, 0.33f, 0.71f); }
+
+    float saw (float p, float dt)
+    {
+        float y = 2.0f * p - 1.0f;
+        if (p < dt)             { let a = p / dt; y -= 2.0f * a - a * a - 1.0f; }
+        else if (p > 1.0f - dt) { let a = (p - 1.0f) / dt; y -= a * a + 2.0f * a + 1.0f; }
+        return y;
+    }
+
+    void main()
+    {
+        loop
+        {
+            float sum;
+
+            for (wrap<3> i)
+            {
+                let f = freq * pitch * exp (0.00057762f * detune * (float (i) - 1.0f));
+                let dt = min (f * float (processor.period), 0.45f);
+                phases[i] = fmod (phases[i] + dt, 1.0f);
+                let s = saw (phases[i], dt);
+                sum += s - shape * saw (fmod (phases[i] + width, 1.0f), dt);
+            }
+
+            out <- level * 0.4f * sum;
+            advance();
+        }
+    }
+}

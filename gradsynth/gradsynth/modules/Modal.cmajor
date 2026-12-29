@@ -1,0 +1,62 @@
+// family: physical
+// 24 free resonances for metal, wood, glass and anvils. Seeded from the target's own partials when learning.
+processor Modal
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float hit [[ name: "Hit", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float velBright [[ name: "Vel > bright", min: 0, max: 2, init: 0.4 ]];
+    input value float<24> freqs [[ name: "Frequencies", min: 20, max: 18000, init: 200, spacing: 1.17, log: true, unit: "Hz", phase: true, learn: "partials.freq" ]];
+    input value float<24> amps [[ name: "Amplitudes", min: 0.0001, max: 1, init: 0.5, spacing: 0.82, log: true, learn: "partials.amp" ]];
+    input value float<24> decays [[ name: "Decays (T60)", min: 0.01, max: 20, init: 2, spacing: 0.9, log: true, unit: "s", learn: "partials.t60" ]];
+    output stream float out;
+
+    float[24] re, im, gains, coefRe, coefIm;
+    float velocity, impulse;
+    bool struck;
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    void strike()
+    {
+        struck = false;
+        impulse = hit * velocity;
+        let nyquist = float (processor.frequency) * 0.5f;
+
+        for (wrap<24> i)
+        {
+            let f = freqs[i] * pitch;
+            let radius = exp (-6.9078f / (decays[i] * float (processor.frequency)));
+            let w = float (twoPi * processor.period) * f;
+            gains[i] = amps[i] * pow (1.0f + f / 500.0f, -velBright * (1.0f - velocity))
+                        * clamp ((nyquist - f) / (0.1f * nyquist), 0.0f, 1.0f);
+            coefRe[i] = radius * cos (w);
+            coefIm[i] = radius * sin (w);
+        }
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (struck) strike();
+
+            let x = in + impulse;
+            impulse = 0;
+            float sum;
+
+            for (wrap<24> i)
+            {
+                let a = re[i] + x * gains[i];
+                let b = im[i];
+                re[i] = a * coefRe[i] - b * coefIm[i];
+                im[i] = a * coefIm[i] + b * coefRe[i];
+                sum += im[i];
+            }
+
+            out <- sum;
+            advance();
+        }
+    }
+}

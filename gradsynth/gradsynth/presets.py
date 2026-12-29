@@ -1,4 +1,4 @@
-"""Starting patches, one per synthesis method plus a hybrid of all four."""
+"""Starting patches for cinematic percussion."""
 
 
 def _n(id, type, x, y, lock=(), **params):
@@ -13,77 +13,77 @@ def _e(src, dst, amount=None):
     return e
 
 
-def additive():
-    return dict(nodes=[_n("pitch", "Pitch", 40, 120), _n("add", "Additive", 330, 100), _n("out", "Out", 640, 120)],
-                edges=[_e("pitch", "add.pitch"), _e("add", "out.in")])
-
-
-def fm():
-    """Two modulator -> carrier pairs with independent index envelopes."""
+def taiko():
+    """Big drum: mallet into an ideal head and a set of free shell modes, sub weight, skin noise, room."""
     return dict(
-        nodes=[_n("pitch", "Pitch", 30, 260),
-               _n("ienv1", "Env", 30, 20, sustain=0.2), _n("mod1", "FMOp", 290, 20, ratio=1.),
-               _n("ienv2", "Env", 30, 480, decay=0.15, sustain=0.1), _n("mod2", "FMOp", 290, 480, ratio=3.),
-               _n("car1", "FMOp", 550, 20, ratio=1., index=0.5), _n("car2", "FMOp", 550, 480, ratio=1., index=0.5),
-               _n("aenv1", "Env", 550, 250), _n("aenv2", "Env", 550, 710),
-               _n("vca1", "VCA", 810, 90), _n("vca2", "VCA", 810, 480),
-               _n("mix", "Mixer", 1050, 200), _n("out", "Out", 1300, 220)],
-        edges=[_e("pitch", f"{k}.pitch") for k in ("mod1", "mod2", "car1", "car2")]
-        + [_e("mod1", "car1.pm"), _e("mod2", "car2.pm"), _e("ienv1", "car1.index", 0.2), _e("ienv2", "car2.index", 0.2),
-           _e("car1", "vca1.in"), _e("aenv1", "vca1.env"), _e("car2", "vca2.in"), _e("aenv2", "vca2.env"),
-           _e("vca1", "mix.a"), _e("vca2", "mix.b"), _e("mix", "out.in")])
+        nodes=[_n("mallet", "Strike", 20, 20, contact=3., grit=0.15), _n("head", "Membrane", 290, 20, freq=68., decay=1.1, hit=0.01),
+               _n("sub", "Boom", 290, 400, freq=52., sweep=0.8, sweepTime=0.04, decay=0.9), _n("skin", "NoiseBands", 20, 400, level=0.15),
+               _n("shell", "Modal", 290, 760, hit=0.3), _n("mix", "Mixer", 560, 60, gainA=0.5, gainB=0.3, gainC=0.5, gainD=1.), _n("drive", "Drive", 830, 60, drive=1.5, mix=0.3),
+               _n("room", "Room", 830, 300, decay=2.2, size=1.4, mix=0.12), _n("out", "Out", 1100, 60, level=0.205)],
+        edges=[_e("mallet", "head.in"), _e("head", "mix.a"), _e("sub", "mix.b"), _e("skin", "mix.c"), _e("shell", "mix.d"),
+               _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
 
 
-def subtractive():
-    """Two oscillators and noise into an enveloped resonant filter."""
+def boom():
+    """Trailer hit: distorted falling sub with a noise transient and a long tail."""
     return dict(
-        nodes=[_n("pitch", "Pitch", 30, 40), _n("osc1", "Osc", 290, 20), _n("osc2", "Osc", 290, 230, ratio=1.005),
-               _n("noise", "Noise", 290, 440, level=0.05), _n("mix", "Mixer", 540, 80, gain_c=0.2),
-               _n("fenv", "Env", 540, 330, sustain=0.2), _n("filter", "Filter", 800, 80),
-               _n("aenv", "Env", 800, 330), _n("vca", "VCA", 1050, 100), _n("out", "Out", 1290, 120)],
-        edges=[_e("pitch", "osc1.pitch"), _e("pitch", "osc2.pitch"), _e("osc1", "mix.a"), _e("osc2", "mix.b"),
-               _e("noise", "mix.c"), _e("mix", "filter.in"), _e("fenv", "filter.cutoff", 1.5),
-               _e("filter", "vca.in"), _e("aenv", "vca.env"), _e("vca", "out.in")])
+        nodes=[_n("sub", "Boom", 20, 20, freq=38., sweep=2.2, sweepTime=0.08, decay=3.5, drive=3.),
+               _n("crack", "NoiseBands", 290, 20, level=0.4), _n("body", "Membrane", 20, 400, freq=60., decay=0.7),
+               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.4, gainC=0.4), _n("drive", "Drive", 830, 20, drive=4., tone=3500.),
+               _n("room", "Room", 830, 270, decay=5., size=2.2, mix=0.3), _n("out", "Out", 1100, 20, level=1.4)],
+        edges=[_e("sub", "mix.a"), _e("crack", "mix.b"), _e("body", "mix.c"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
 
 
-def string():
-    """A knock plus a noise burst, filtered, exciting a waveguide string."""
+def metal():
+    """Anvil, bell or pipe: free resonances seeded from the target's partials."""
     return dict(
-        nodes=[_n("pitch", "Pitch", 540, 20), _n("noise", "Noise", 30, 60),
-               _n("burst", "Env", 30, 200, attack=0.001, decay=0.008, sustain=0., hold=0.1, release=0.02),
-               _n("vca", "VCA", 290, 80, gain=0.2), _n("strike", "Strike", 290, 250),
-               _n("tone", "Filter", 540, 250, cutoff=5000., q=0.7),
-               _n("string", "String", 800, 80), _n("out", "Out", 1060, 100)],
-        edges=[_e("noise", "vca.in"), _e("burst", "vca.env"), _e("vca", "tone.in"), _e("strike", "tone.in"),
-               _e("tone", "string.in"), _e("pitch", "string.pitch"), _e("string", "out.in")])
+        nodes=[_n("modes", "Modal", 290, 20), _n("ping", "NoiseBands", 20, 20, level=0.05, attack=0.0003),
+               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.5), _n("room", "Room", 830, 20, mix=0.05), _n("out", "Out", 1100, 20, level=0.95)],
+        edges=[_e("modes", "mix.a"), _e("ping", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
 
 
-def modal():
-    return dict(nodes=[_n("pitch", "Pitch", 40, 120, vib_depth=0.0005), _n("modal", "Modal", 330, 100),
-                       _n("out", "Out", 640, 120)],
-                edges=[_e("pitch", "modal.pitch"), _e("modal", "out.in")])
-
-
-def hybrid():
-    """All four methods at once; the mixer gains decide who contributes."""
+def cymbal():
+    """Gongs, cymbals and scrapes: FM metal with banded noise."""
     return dict(
-        nodes=[_n("pitch", "Pitch", 30, 260), _n("add", "Additive", 560, 20),
-               _n("mod", "FMOp", 290, 220, ratio=2.), _n("car", "FMOp", 560, 220),
-               _n("fenv", "Env", 30, 480), _n("ienv", "Env", 290, 480),
-               _n("osc", "Osc", 560, 460), _n("filter", "Filter", 820, 460), _n("aenv", "Env", 1070, 480),
-               _n("noise", "Noise", 290, 720), _n("burst", "Env", 30, 720, attack=0.001, decay=0.01, sustain=0.),
-               _n("exc", "VCA", 560, 700, gain=0.2), _n("strike", "Strike", 560, 860), _n("string", "String", 820, 700),
-               _n("vfm", "VCA", 820, 220), _n("vsub", "VCA", 1070, 300),
-               _n("mix", "Mixer", 1320, 200), _n("out", "Out", 1560, 220)],
-        edges=[_e("pitch", f"{k}.pitch") for k in ("add", "mod", "car", "osc", "string")]
-        + [_e("mod", "car.pm"), _e("ienv", "car.index", 0.2), _e("osc", "filter.in"), _e("fenv", "filter.cutoff", 1.),
-           _e("noise", "exc.in"), _e("burst", "exc.env"), _e("exc", "string.in"), _e("strike", "string.in"),
-           _e("car", "vfm.in"), _e("aenv", "vfm.env"), _e("filter", "vsub.in"), _e("aenv", "vsub.env"),
-           _e("add", "mix.a"), _e("vfm", "mix.b"), _e("vsub", "mix.c"), _e("string", "mix.d"), _e("mix", "out.in")])
+        nodes=[_n("clang", "Metal", 20, 20, freq=320., decay=3.), _n("sizzle", "NoiseBands", 290, 20, level=0.4),
+               _n("mix", "Mixer", 560, 20), _n("tone", "Filter", 830, 20, cutoff=300., mode=1.8), _n("fenv", "Env", 560, 420, decay=0.8),
+               _n("room", "Room", 1100, 20, mix=0.1), _n("out", "Out", 1370, 20, level=3.3)],
+        edges=[_e("clang", "mix.a"), _e("sizzle", "mix.b"), _e("mix", "tone.in"), _e("fenv", "tone.cutoff", 0.5),
+               _e("tone", "room.in"), _e("room", "out.in")])
 
 
-PRESETS = {f.__name__: f for f in (additive, fm, subtractive, string, modal, hybrid)}
+def snap():
+    """Snares, claps, woodblocks, sticks: short modes and noise."""
+    return dict(
+        nodes=[_n("head", "Membrane", 20, 20, freq=180., decay=0.25, damping=1.5), _n("wood", "Modal", 290, 20, decays=[0.12 * 0.95 ** k for k in range(24)]),
+               _n("wires", "NoiseBands", 20, 420, level=0.6, decays=[0.2] * 10), _n("mix", "Mixer", 560, 20),
+               _n("drive", "Drive", 830, 20, mix=0.3), _n("room", "Room", 830, 270, decay=0.8, size=0.7, mix=0.08), _n("out", "Out", 1100, 20, level=1)],
+        edges=[_e("head", "mix.a"), _e("wood", "mix.b"), _e("wires", "mix.c"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
+
+
+def braam():
+    """Low brass-like blast: detuned saws through an opening filter and drive."""
+    return dict(
+        nodes=[_n("osc", "Osc", 20, 20, freq=55., detune=14.), _n("fm", "FMOp", 20, 300, freq=55.), _n("mix", "Mixer", 290, 20),
+               _n("fenv", "Env", 290, 420, attack=0.25, hold=0.3, decay=3.), _n("filter", "Filter", 560, 20, cutoff=250., q=1.5),
+               _n("aenv", "Env", 560, 280, attack=0.08, hold=0.8, decay=3.5), _n("vca", "VCA", 830, 20),
+               _n("drive", "Drive", 830, 200, drive=5.), _n("room", "Room", 1100, 20, decay=4., size=2., mix=0.25), _n("out", "Out", 1370, 20, level=1.8)],
+        edges=[_e("osc", "mix.a"), _e("fm", "mix.b"), _e("mix", "filter.in"), _e("fenv", "filter.cutoff", 3.), _e("filter", "vca.in"),
+               _e("aenv", "vca.env"), _e("vca", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
+
+
+def everything():
+    """Every method at once. Slowest to learn, least likely to be stuck for ideas."""
+    return dict(
+        nodes=[_n("mallet", "Strike", 20, 20), _n("head", "Membrane", 290, 20, hit=0.01), _n("sub", "Boom", 290, 400), _n("modes", "Modal", 560, 20),
+               _n("clang", "Metal", 560, 420), _n("noise", "NoiseBands", 20, 400), _n("tone", "Additive", 830, 420, attack=0.002),
+               _n("mix", "Mixer", 830, 20, gainD=0.1), _n("drive", "Drive", 1100, 20, mix=0.3), _n("room", "Room", 1100, 270), _n("out", "Out", 1370, 20, level=0.165)],
+        edges=[_e("mallet", "head.in"), _e("head", "mix.a"), _e("sub", "mix.b"), _e("modes", "mix.c"), _e("clang", "mix.d"), _e("noise", "mix.e"),
+               _e("tone", "mix.f"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
+
+
+PRESETS = {f.__name__: f for f in (taiko, boom, metal, cymbal, snap, braam, everything)}
 
 
 def get(name):
-    return {"span": 2.0, **PRESETS[name]()}
+    return PRESETS[name]()

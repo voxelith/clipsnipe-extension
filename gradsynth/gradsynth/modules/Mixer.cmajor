@@ -1,0 +1,18 @@
+// family: utility
+// Sums six inputs, each with a learned gain.
+processor Mixer
+{
+    input stream float a, b, c, d, e, f;
+    input value float gainA [[ name: "A", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float gainB [[ name: "B", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float gainC [[ name: "C", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float gainD [[ name: "D", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float gainE [[ name: "E", min: 0.001, max: 2, init: 0.5, log: true ]];
+    input value float gainF [[ name: "F", min: 0.001, max: 2, init: 0.5, log: true ]];
+    output stream float out;
+
+    void main()
+    {
+        loop { out <- a * gainA + b * gainB + c * gainC + d * gainD + e * gainE + f * gainF; advance(); }
+    }
+}

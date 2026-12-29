@@ -1,0 +1,51 @@
+// family: fm
+// Six inharmonic FM pairs: cymbals, gongs, scrapes, alarms.
+processor Metal
+{
+    input event float trigger;
+    input value float pitch;
+    input value float freq [[ name: "Frequency", min: 40, max: 4000, init: 400, log: true, unit: "Hz", phase: true, learn: "f0" ]];
+    input value float spread [[ name: "Spread", min: 0.2, max: 2, init: 1, phase: true ]];
+    input value float ratio [[ name: "Mod ratio", min: 0.3, max: 6, init: 1.41, log: true, phase: true ]];
+    input value float index [[ name: "Index", min: 0, max: 12, init: 3 ]];
+    input value float indexDecay [[ name: "Index decay", min: 0.01, max: 8, init: 0.5, log: true, unit: "s" ]];
+    input value float decay [[ name: "Decay (T60)", min: 0.03, max: 15, init: 1.5, log: true, unit: "s" ]];
+    input value float attack [[ name: "Attack", min: 0.0002, max: 1, init: 0.0005, log: true, unit: "s" ]];
+    input value float velIndex [[ name: "Vel > index", min: 0, max: 1, init: 0.5 ]];
+    input value float level [[ name: "Level", min: 0.001, max: 2, init: 0.3, log: true ]];
+    output stream float out;
+
+    let ratios = float[6] (1.0f, 1.3420f, 1.2312f, 1.6532f, 1.9523f, 2.1523f);
+    float[6] carrier, modulator;
+    float velocity, time = 1000.0f;
+
+    event trigger (float v)
+    {
+        velocity = v;
+        time = 0;
+        for (wrap<6> i) { carrier[i] = 0; modulator[i] = 0; }
+    }
+
+    void main()
+    {
+        let dt = float (processor.period);
+
+        loop
+        {
+            let depth = index * (1.0f - velIndex * (1.0f - velocity)) * exp (-time / indexDecay);
+            float sum;
+
+            for (wrap<6> i)
+            {
+                let f = freq * pitch * pow (ratios[i], spread) * dt;
+                carrier[i] = fmod (carrier[i] + f, 1.0f);
+                modulator[i] = fmod (modulator[i] + f * ratio, 1.0f);
+                sum += sin (float (twoPi) * carrier[i] + depth * sin (float (twoPi) * modulator[i]));
+            }
+
+            out <- level * velocity * 0.4f * sum * min (time / attack, 1.0f) * exp (-6.9078f * time / decay);
+            time += dt;
+            advance();
+        }
+    }
+}

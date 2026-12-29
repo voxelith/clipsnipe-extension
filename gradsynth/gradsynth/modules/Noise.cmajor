@@ -1,0 +1,14 @@
+// family: subtractive
+// Steady white noise. Shape it with an Env, VCA and Filter.
+processor Noise
+{
+    input stream float level [[ name: "Level", min: 0.001, max: 1, init: 0.3, log: true ]];
+    output stream float out;
+
+    std::random::RNG rng = std::random::RNG (processor.session + 5);
+
+    void main()
+    {
+        loop { out <- level * rng.getBipolar(); advance(); }
+    }
+}

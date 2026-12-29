@@ -92,9 +92,10 @@ those plugin settings too, giving you pairs of plugin and synth settings.
   times faster than real time on one core. Only the spectral loss runs on a GPU if there is one.
 - **Many candidates.** Several starting points, some seeded by analysing the
   target, are trained together and thinned out along the way.
-- **Pitch is handled separately.** A tiny change of frequency shifts the phase of
-  every later sample, so the exact slope says nothing useful. Parameters marked
-  `phase` have theirs measured across a finite, shrinking distance instead.
+- **Pitch gets two methods.** A tiny change of frequency shifts the phase of every
+  later sample, so its exact slope can mislead. Tables of frequencies marked `phase`
+  have their slope measured across a finite, shrinking distance instead. For single
+  frequencies neither method always wins, so half the candidates use each.
 
 ## Measurements
 

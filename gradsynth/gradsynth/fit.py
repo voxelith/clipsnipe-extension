@@ -4,11 +4,15 @@ A population of differently-initialised candidates is optimised together and
 thinned out as it goes, because synth parameters are full of local minima.
 
 Gradients come from two places. Most parameters use exact derivatives of the
-Cmajor code. Those are useless for anything that shifts a frequency: a tiny change
-moves the phase of every later sample, which covers the loss in small, very steep
-ripples, and the exact slope is the slope of a ripple. So for parameters marked
-`phase` the slope is measured across a finite, shrinking distance by rendering
-each candidate twice more with antithetic perturbations (SPSA).
+Cmajor code. Parameters marked `phase` shift a frequency or delay, which moves the
+phase of every later sample and covers the loss in small steep ripples. Their slope
+can also be measured across a finite, shrinking distance, by rendering each candidate
+twice more with antithetic perturbations (SPSA).
+
+Neither wins everywhere. Tables of frequencies do better measured. For single
+frequencies, exact slopes find a clean pitch more reliably while measured ones do
+slightly better on many recordings, so candidates alternate between the two and the
+thinning decides.
 
 Several targets can share a patch, each with its own velocity and note. That is how
 "velocity to brightness" and the like get learned.
@@ -190,8 +194,10 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
     gen = torch.Generator().manual_seed(seed)
     u = _initialise(problem, population, spread, gen, warm)
     opt = Adam(u, keys)
-    probed = [k for k in keys if graph.spec[k].phase]
-    smooth = [k for k in keys if k not in probed]
+    phase = [k for k in keys if graph.spec[k].phase]
+    tables = [k for k in phase if graph.spec[k].size]
+    exact = [k for k in keys if k not in tables]
+    measured = torch.arange(population) % 2 == 1  # which candidates probe their single frequencies too
 
     def score():  # always the same noise, so candidates are compared fairly
         return fine.loss(u, 1)
@@ -214,19 +220,25 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
         w = transport * max(0., 1 - step / (0.4 * steps))
         noise = int(torch.randint(2, 1 << 30, (), generator=gen))
         grads, lrs = {}, {}
-        if smooth:
-            grads.update(problem.gradient(u, smooth, noise, w))
+        if exact:
+            grads.update(problem.gradient(u, exact, noise, w))
             cosine = 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * step / steps))
-            lrs.update(dict.fromkeys(smooth, lr * min(1., step / 8) * cosine))
-        if probed:
+            lrs.update(dict.fromkeys(exact, lr * min(1., step / 8) * cosine))
+        if tables or (phase and measured.any()):
             reach = PROBE_START * (PROBE_END / PROBE_START) ** (step / steps)
-            sign = {k: torch.randint(0, 2, u[k].shape, generator=gen) * 2. - 1 for k in probed}
+            sign = {k: torch.randint(0, 2, u[k].shape, generator=gen) * 2. - 1 for k in phase}
+            for k in phase:
+                if k not in tables:
+                    sign[k] = sign[k] * measured
             both = {k: torch.cat([v + reach * sign[k], v - reach * sign[k]]) if k in sign else torch.cat([v, v]) for k, v in u.items()}
             up, down = problem.loss(both, noise, w).chunk(2)
             slope = torch.nan_to_num((up - down) / (2 * reach), 0., 0., 0.)
-            for k in probed:
-                grads[k] = slope.view(-1, *[1] * (u[k].dim() - 1)) * sign[k]
-                lrs[k] = 0.5 * reach
+            for k in phase:
+                if k in tables:
+                    grads[k], lrs[k] = slope[:, None] * sign[k], 0.5 * reach
+                else:
+                    grads[k] = torch.where(measured, slope * sign[k], grads[k])
+                    lrs[k] = torch.where(measured, 0.5 * reach, lrs[k])
         opt.step(u, grads, lrs)
 
         if step in cuts or step % report_every == 0 or step == steps:
@@ -238,6 +250,7 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
                 idx = s.argsort()[:cuts[step]]
                 u = {k: v[idx] for k, v in u.items()}
                 opt.keep(idx)
+                measured = measured[idx]
                 s = s[idx]
             if step < steps:
                 yield snapshot(step)

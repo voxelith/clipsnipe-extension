@@ -99,7 +99,29 @@ those plugin settings too, giving you pairs of plugin and synth settings.
 
 ## Measurements
 
-Fits to real drum recordings are still running; results will go here.
+Default settings, 1.5 s, one seed. Distance starts at the best untrained candidate;
+0 is identical, and lower is better. These took 20 to 105 s each on 4 CPU cores.
+
+| Recording | Preset | Start | Learned |
+|---|---|---|---|
+| Taiko | taiko | 1.00 | 0.56 |
+| Tom | taiko | 0.96 | 0.59 |
+| Tubular bell | metal | 0.98 | 0.67 |
+| Woodblock | snap | 1.27 | 0.70 |
+| Timpani | taiko | 1.10 | 0.80 |
+| Kick | boom | 1.62 | 0.93 |
+| Acoustic snare | snap | 1.50 | 0.93 |
+| Orchestra hit | everything | 1.61 | 0.94 |
+| Electronic snare | snap | 2.19 | 1.39 |
+| Reverse cymbal | cymbal | 2.54 | 1.72 |
+
+The last two are poor matches. The presets are built around a strike and decay, so
+a swell needs a different patch.
+
+- Recovering the pitch of the synth's own falling sub, from starts 10 to 25% away:
+  15 of 16 within 1%.
+- One patch for a test plugin's three velocities and a second note: 1.63 to 0.49. At
+  full, 60% and 25% velocity its peaks were 1, 0.57 and 0.23; learned, 1, 0.59 and 0.27.
 
 ## Limits
 

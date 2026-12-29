@@ -5,8 +5,7 @@ A browser extension that hides images matching collections you define, using CLI
 ## Using it
 
 1. Create a collection in the popup and name what to hide, such as "dogs".
-2. Turn on preview to see what would be hidden.
-3. Correct mistakes: use the pick icons to label images on the page to hide or allow.
+2. Correct mistakes: use the pick icons to label images on the page to hide or allow.
 
 The CLIP model (`Xenova/clip-vit-base-patch32`) is downloaded from huggingface.co the first time it is needed, then cached. That is about 90 MB for images on the CPU, or 180–350 MB with WebGPU, plus 65 MB for text.
 
@@ -46,9 +45,9 @@ The trained mode fits a logistic regression to the embeddings of the hidden and 
 
 The classifier only judges images that already match a hide group. On its own it would be unreliable for kinds of images it has no examples of. For the same reason, allow a variety of images rather than many similar ones.
 
-### Preview
+## Backup
 
-The popup's preview switch outlines matching images in red and hides nothing. It is the easiest way to tune a collection and to find images to allow.
+**Settings and backup** in the popup saves your collections, examples and settings to a JSON file, and restores them. Restoring returns the collections in the file to how they were, and keeps any others. The file holds small copies of the images you picked. The image cache and trained models are left out, because the extension rebuilds them.
 
 ## How it works
 

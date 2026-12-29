@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Field, Input, Label } from '@headlessui/react';
 import { CheckIcon } from '@heroicons/react/16/solid';
+import { createBackup, parseBackup, restoreBackup } from '@/utils/backup';
 import { sendMessage } from '@/utils/messaging';
 import type { Settings } from '@/utils/types';
+
+const secondaryClass = "h-10 grow rounded-sm text-stone-200 border-2 border-stone-600 hover:border-emerald-400 cursor-pointer";
 
 interface ThresholdProps {
   label: string;
@@ -32,6 +35,77 @@ function Threshold({ label, hint, value, max, onChange }: ThresholdProps) {
   );
 }
 
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+interface BackupProps {
+  onRestore: (settings: Partial<Settings>) => void;
+}
+
+function BackupSection({ onRestore }: BackupProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [message, setMessage] = useState("");
+
+  const run = async (action: () => Promise<string>) => {
+    setMessage("");
+    try {
+      setMessage(await action());
+    } catch (error) {
+      setMessage((error as Error).message);
+    }
+  };
+
+  const save = async () => {
+    const backup = await createBackup();
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    // Swedish dates are written as year-month-day.
+    link.download = `clipsnipe-backup-${new Date().toLocaleDateString("sv")}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return `Saved ${plural(backup.collections.length, "collection")} to a file`;
+  };
+
+  const restore = async (file: File) => {
+    const backup = parseBackup(await file.text());
+    const contents = `${plural(backup.collections.length, "collection")} and ${plural(backup.examples.length, "example")}`;
+    const date = new Date(backup.createdAt).toLocaleString();
+    if (!confirm(
+      `Restore ${contents} from ${date}?\n\nThis also restores your settings. Collections that are in the backup go back to how they were then. Others are kept.`
+    )) return "";
+    await restoreBackup(backup);
+    onRestore(backup.settings);
+    return `Restored ${contents}`;
+  };
+
+  return (
+    <section className="space-y-2 border-t border-stone-600 pt-6">
+      <h2 className="text-xl text-emerald-500">Backup</h2>
+      <p className="text-xs text-stone-400">
+        Saves your collections, examples and settings to a file. It includes small copies of the images you picked, so keep it private.
+      </p>
+      <div className="flex gap-2">
+        <Button className={secondaryClass} onClick={() => run(save)}>Save backup</Button>
+        <Button className={secondaryClass} onClick={() => fileInput.current?.click()}>Restore backup</Button>
+      </div>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".json,application/json"
+        aria-label="Backup file"
+        hidden
+        onChange={event => {
+          const file = event.target.files?.[0];
+          // Lets the same file be chosen again.
+          event.target.value = "";
+          if (file) run(() => restore(file));
+        }}
+      />
+      <p role="status" className="min-h-5 text-center text-sm text-emerald-300">{message}</p>
+    </section>
+  );
+}
+
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState("");
@@ -48,7 +122,7 @@ export default function App() {
   };
 
   return (
-    <div className='flex flex-col items-stretch p-16 w-md space-y-6 select-none'>
+    <div className='mx-auto flex flex-col items-stretch p-16 w-md space-y-6 select-none'>
       <h1 className='text-5xl text-emerald-500 font-extralight text-center'>Settings</h1>
       <Threshold
         label="Image similarity"
@@ -77,9 +151,7 @@ export default function App() {
       <Button
         className="w-full h-10 rounded-sm bg-emerald-400 text-stone-800 border-2 border-transparent hover:border-emerald-600 cursor-pointer"
         onClick={async () => {
-          // The popup owns the preview switch, and may have changed it since this page loaded.
-          const { preview, ...changes } = settings;
-          await sendMessage("updateSettings", changes);
+          await sendMessage("updateSettings", settings);
           setMessage("Settings saved");
         }}
       >
@@ -95,6 +167,7 @@ export default function App() {
         Clear image cache
       </Button>
       <p role="status" className="h-5 text-center text-sm text-emerald-300">{message}</p>
+      <BackupSection onRestore={update} />
     </div>
   );
 }

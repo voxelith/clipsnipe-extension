@@ -3,7 +3,6 @@ import { Button } from '@headlessui/react';
 import { PlusIcon } from '@heroicons/react/16/solid';
 import CollectionCard, { CollectionCreateCard } from '@/components/CollectionCard';
 import EngineStatusLine from '@/components/EngineStatusLine';
-import PreviewToggle from '@/components/PreviewToggle';
 import { sendMessage } from '@/utils/messaging';
 import type { CollectionCreate, CollectionDetails } from '@/utils/types';
 
@@ -72,8 +71,15 @@ export default function App() {
           }
         </ul>
       </div>
-      <PreviewToggle />
-      <EngineStatusLine />
+      <div className='flex items-start justify-between'>
+        <EngineStatusLine />
+        <button
+          className='shrink-0 px-3 py-2 text-xs text-emerald-200 underline cursor-pointer'
+          onClick={() => browser.runtime.openOptionsPage()}
+        >
+          Settings and backup
+        </button>
+      </div>
       <div
         data-creating={isCreating ? true : undefined}
         onClick={() => {

@@ -11,7 +11,6 @@ const defaultSettings: Settings = {
   imageThreshold: 0.7,
   textThreshold: 0.23,
   hideUnchecked: true,
-  preview: false,
 };
 
 /** About 2 KB per image, so this caps the cache near 100 MB. */
@@ -207,7 +206,6 @@ export default defineBackground(() => {
     return {
       active: examples.some(e => !e.allow && enabled.includes(e.collectionId)),
       hideUnchecked: settings.hideUnchecked,
-      preview: settings.preview,
     };
   });
 

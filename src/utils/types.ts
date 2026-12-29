@@ -7,8 +7,6 @@ export interface Settings {
   textThreshold: number;
   /** Keep images hidden when they could not be downloaded or classified. */
   hideUnchecked: boolean;
-  /** Outline matching images in red instead of hiding anything. */
-  preview: boolean;
 }
 
 /**
@@ -22,7 +20,8 @@ export interface Settings {
  * - max: match any example
  * - min: match every example
  */
-export type CollectionType = "smart" | "mean" | "hybrid" | "trained" | "max" | "min";
+export const COLLECTION_TYPES = ["smart", "mean", "hybrid", "trained", "max", "min"] as const;
+export type CollectionType = typeof COLLECTION_TYPES[number];
 
 export interface Collection {
   id: string;
@@ -50,7 +49,7 @@ export interface Example {
   allow?: boolean;
   /** The prompt, for text examples. */
   text?: string;
-  /** Preview, for image examples. Also used to re-embed when the model changes. */
+  /** Small copy, for image examples. Also used to re-embed when the model changes. */
   thumbnail?: string;
   /** Model variant that produced an image vector. */
   variant?: string;
@@ -73,7 +72,6 @@ export interface FilterState {
   /** False when no enabled collection has examples, so nothing needs checking. */
   active: boolean;
   hideUnchecked: boolean;
-  preview: boolean;
 }
 
 /** The extension could not read the image; the page itself may be able to. */

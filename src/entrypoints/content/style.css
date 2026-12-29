@@ -25,27 +25,24 @@
   border-color: rgb(252 165 165);
 }
 
-html:not([data-csnipe-preview]) img:is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
+img:is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
   filter: blur(16px) !important;
 }
 
 /* Hides only the background, not the text or children on top of it. */
-html:not([data-csnipe-preview]) :not(img):is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
+:not(img):is([data-csnipe="unknown"], [data-csnipe="blocked"]) {
   background-size: 0 0 !important;
 }
 
-/* Drawn inside the edge, so that containers which clip their content still show it. */
-html[data-csnipe-preview] [data-csnipe="blocked"] {
-  outline: 4px solid #ef4444 !important;
-  outline-offset: -4px !important;
-}
-
-/* Images labelled in the current session. */
-html:root [data-csnipe-label] {
+/*
+ * Images labelled in the current session. The outline is drawn inside the edge,
+ * so that containers which clip their content still show it.
+ */
+[data-csnipe-label] {
   outline: 4px dashed #10b981 !important;
   outline-offset: -4px !important;
 }
 
-html:root [data-csnipe-label="hide"] {
+[data-csnipe-label="hide"] {
   outline-color: #ef4444 !important;
 }

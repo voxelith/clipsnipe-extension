@@ -206,6 +206,12 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
     window.close();
   });
 
+  const toggleEnabled = () => {
+    const name = collection.metadata.name || "Untitled";
+    if (enabled && !confirm(`Turn off "${name}"? The images it hides will show in all open tabs.`)) return;
+    run(() => sendMessage("updateCollection", { id, changes: { enabled: !enabled } }));
+  };
+
   const addText = () => run(async () => {
     if (!text.trim()) return;
     await sendMessage("addTextExample", { collectionId: id, text: text.trim() });
@@ -232,7 +238,7 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
         <Button
           className={iconClass}
           title={enabled ? "Hiding matches. Click to turn off" : "Turned off. Click to hide matches"}
-          onClick={() => run(() => sendMessage("updateCollection", { id, changes: { enabled: !enabled } }))}
+          onClick={toggleEnabled}
         >
           {enabled ? <EyeSlashIcon className='size-4' /> : <EyeIcon className='size-4' />}
         </Button>

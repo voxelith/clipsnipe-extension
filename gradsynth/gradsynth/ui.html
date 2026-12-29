@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>gradsynth</title>
+<style>
+:root{--bg:#17191c;--panel:#1f2226;--node:#282c31;--line:#3a4047;--text:#e4e6e8;--dim:#98a0a8;--accent:#e8b04b;
+ --control:#8fa3b8;--additive:#6fb58a;--fm:#d98063;--subtractive:#6c9fd8;--physical:#b98bd0;--utility:#8a9099}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:grid;grid-template:auto 1fr auto/1fr 300px;background:var(--bg);color:var(--text);font:13px/1.4 system-ui,sans-serif}
+header{grid-column:1/3;display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+header b{font-size:15px;margin-right:8px}
+.grow{flex:1}
+button,select,input[type=number]{background:var(--node);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:5px 10px;font:inherit}
+button{cursor:pointer}button:hover:not(:disabled){border-color:var(--dim)}button:disabled{opacity:.45;cursor:default}
+button.main{background:var(--accent);border-color:var(--accent);color:#1b1508;font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#view{position:relative;overflow:hidden;cursor:grab;background-image:radial-gradient(#2a2e33 1px,transparent 1px);background-size:22px 22px}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+#wires{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible}
+#wires path{fill:none;stroke-width:2.2;opacity:.85}
+#wires path.hit{stroke:transparent;stroke-width:14;cursor:pointer;pointer-events:stroke}
+#wires path.hit:hover+path{stroke:#fff}
+.node{position:absolute;width:200px;background:var(--node);border:1px solid var(--line);border-radius:7px;cursor:default;user-select:none}
+.node h3{margin:0;padding:6px 9px;font-size:12.5px;font-weight:600;border-bottom:1px solid var(--line);display:flex;cursor:move;color:var(--c)}
+.node h3 span{flex:1}.node h3 button{padding:0 5px;border:0;background:none;color:var(--dim)}
+.row{position:relative;padding:3px 9px;display:grid;grid-template-columns:1fr auto auto;gap:5px;align-items:center;font-size:12px}
+.row label{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .v{font-variant-numeric:tabular-nums;cursor:ns-resize}
+.row .lock{padding:0;border:0;background:none;color:var(--line);font-size:11px;width:14px}
+.row .lock.on{color:var(--accent)}
+.row input{grid-column:1/4;width:100%;height:4px;margin:3px 0 4px;accent-color:var(--c)}
+.row canvas{grid-column:1/4;width:100%;height:70px;border-radius:3px;background:var(--bg);cursor:crosshair}
+.port{position:absolute;width:11px;height:11px;border-radius:50%;background:var(--bg);border:2px solid var(--dim);cursor:crosshair;z-index:2}
+.port.in{left:-6px;top:7px}.port.out{right:-6px;top:10px}.port.mod{border-radius:2px}
+.port:hover,.port.ok{border-color:var(--accent);background:var(--accent)}
+aside{background:var(--panel);border-left:1px solid var(--line);padding:12px;overflow:auto;display:flex;flex-direction:column;gap:10px}
+aside h2{font-size:13px;margin:4px 0 0}
+aside canvas{width:100%;height:74px;background:var(--bg);border-radius:5px;display:block}
+.pair{display:flex;gap:6px;align-items:center}.pair>*{flex:1}.pair input{width:100%;min-width:0}
+.field{color:var(--dim);font-size:12px}
+#status{min-height:2.8em;color:var(--dim)}#status.err{color:#f08a7a}
+#drop{border:1px dashed var(--line);border-radius:6px;padding:10px;text-align:center;color:var(--dim)}
+#drop.over{border-color:var(--accent);color:var(--text)}
+footer{grid-column:1/3;background:var(--panel);border-top:1px solid var(--line);padding:8px 12px;display:flex;gap:14px;align-items:center}
+#keys{display:flex;position:relative;height:64px;flex:1;max-width:760px}
+#keys button{padding:0;border-radius:0 0 4px 4px;touch-action:none}
+#keys .w{flex:1;background:#d9dadb;border-color:#777}
+#keys .b{position:absolute;height:38px;width:3.4%;background:#111;z-index:1;border-color:#000}
+#keys [data-s="0"]{box-shadow:inset 0 -7px var(--accent)}
+#keys .down{background:var(--accent)}
+</style>
+<header>
+ <b>gradsynth</b>
+ <select id="preset" aria-label="Load a preset"></select>
+ <select id="add" aria-label="Add a node"></select>
+ <button id="save">Save patch</button><button id="load">Open patch</button>
+ <span class="grow"></span><span id="device" class="field"></span>
+ <button id="play" class="main">Play patch</button>
+</header>
+<div id="view"><div id="world"><svg id="wires"></svg></div></div>
+<aside>
+ <h2>Target sound</h2>
+ <div id="drop">Drop an audio file here<div class="pair" style="margin-top:8px"><button id="pick">Choose file</button><button id="rec">Record</button></div></div>
+ <canvas id="tspec"></canvas>
+ <button id="playT" disabled>Play target</button>
+ <h2>Learn</h2>
+ <div class="pair field"><label>Steps <input id="steps" type="number" value="400" min="10" max="5000"></label>
+ <label>Candidates <input id="pop" type="number" value="16" min="1" max="512"></label>
+ <label>Seconds <input id="secs" type="number" value="1.5" min="0.2" max="10" step="0.1"></label></div>
+ <label class="field"><input id="warm" type="checkbox" checked> Start from detected pitch and partials</label>
+ <div class="pair"><button id="fit" class="main" disabled>Learn sound</button><button id="stop" disabled>Stop</button></div>
+ <canvas id="curve"></canvas>
+ <div id="status" role="status">Load a target, pick a patch, then learn.</div>
+ <canvas id="pspec"></canvas>
+ <div class="field">Above: spectrogram of the current patch. Locked parameters are left alone while learning.</div>
+</aside>
+<footer><div id="keys"></div><span class="field">The marked key plays the patch at its own pitch.<br>Computer keyboard: A to K</span></footer>
+<input id="file" type="file" accept="audio/*" hidden><input id="pfile" type="file" accept=".json" hidden>
+<script>
+const $=s=>document.querySelector(s), S=$('#world'), W=$('#wires')
+let info, patch, target=null, cam={x:20,y:20,z:.8}, ac, polling=0
+const audio=()=>ac??=new AudioContext()
+const api=async(path,body)=>{const r=await fetch(path,body!==undefined?{method:'POST',body}:{});
+ if(!r.ok)throw Error((await r.json()).error);return r}
+const say=(t,err)=>{$('#status').textContent=t;$('#status').classList.toggle('err',!!err)}
+const spec=n=>info.nodes[n.type], el=(t,c,p)=>{const e=document.createElement(t);if(c)e.className=c;p?.append(e);return e}
+const get=(n,k)=>n.params[k]??spec(n).params[k].default
+const norm=(p,v)=>p.log?Math.log(Math.max(v,p.lo)/p.lo)/Math.log(p.hi/p.lo):(v-p.lo)/(p.hi-p.lo)
+const denorm=(p,x)=>(x=Math.min(1,Math.max(0,x)),p.log?p.lo*(p.hi/p.lo)**x:p.lo+(p.hi-p.lo)*x)
+const fmt=v=>Math.abs(v)>=100?v.toFixed(0):Math.abs(v)>=10?v.toFixed(1):Math.abs(v)>=.1?v.toFixed(2):+v.toPrecision(2)+''
+const color=t=>`var(--${info.nodes[t].family})`
+
+// ---- drawing the patch
+function draw(){
+ S.querySelectorAll('.node').forEach(e=>e.remove())
+ for(const n of patch.nodes){
+  const t=spec(n),d=el('div','node',S);d.dataset.id=n.id;d.style.cssText=`left:${n.x}px;top:${n.y}px;--c:${color(n.type)}`
+  const h=el('h3','',d);h.title=t.help;el('span','',h).textContent=n.type+(n.id.toLowerCase()==n.type.toLowerCase()?'':' · '+n.id)
+  if(n.type!='Out'){const x=el('button','',h);x.textContent='✕';x.ariaLabel='Delete '+n.id
+   x.onclick=()=>{patch.nodes=patch.nodes.filter(m=>m!=n);patch.edges=patch.edges.filter(e=>e.from!=n.id&&e.to!=n.id);changed()}
+   port(d,n,'out')}
+  h.onpointerdown=e=>{if(e.target.tagName=='BUTTON')return;drag(e,(dx,dy)=>{n.x+=dx/cam.z;n.y+=dy/cam.z;d.style.left=n.x+'px';d.style.top=n.y+'px';wires()})}
+  for(const i of t.inputs){const r=el('div','row',d);el('label','',r).textContent=i;port(r,n,'in',i)}
+  for(const[k,p]of Object.entries(t.params))param(d,n,k,p)
+ }
+ wires()
+}
+function param(d,n,k,p){
+ const r=el('div','row',d),l=el('label','',r);l.textContent=k.replace('_',' ');l.title=p.help||k
+ const v=el('span','v',r),lock=el('button','lock',r);n.lock??=[]
+ const show=()=>{const on=n.lock.includes(k);lock.textContent=on?'●':'○';lock.classList.toggle('on',on);lock.title=on?'Locked: learning will not change this':'Click to lock while learning';lock.ariaLabel=`Lock ${n.id} ${k}`;lock.ariaPressed=on}
+ lock.onclick=()=>{n.lock=n.lock.includes(k)?n.lock.filter(x=>x!=k):[...n.lock,k];show()};show()
+ if(p.mod)port(r,n,'in',k,true)
+ if(Array.isArray(p.default)){table(el('canvas','',r),n,k,p);return}
+ const s=el('input','',r);s.type='range';s.min=0;s.max=1;s.step=.001;s.ariaLabel=`${n.id} ${k}`
+ const set=()=>v.textContent=fmt(get(n,k))+(p.unit?' '+p.unit:'')
+ s.value=norm(p,get(n,k));set()
+ s.oninput=()=>{n.params[k]=denorm(p,+s.value);set()};s.onchange=()=>soon()
+ s.ondblclick=()=>{delete n.params[k];s.value=norm(p,get(n,k));set();soon()}
+}
+function table(c,n,k,p){ // vectors as bars, matrices as heat maps; paint to edit
+ const paint=()=>{const v=get(n,k),g=c.getContext('2d'),w=c.width=360,h=c.height=140,css=getComputedStyle(c).getPropertyValue('--c')
+  g.fillStyle=css
+  if(Array.isArray(v[0])){const R=v.length,C=v[0].length;v.forEach((row,i)=>row.forEach((x,j)=>{g.globalAlpha=norm(p,x)**2;g.fillRect(j*w/C,h-(i+1)*h/R,w/C+.5,h/R+.5)}))}
+  else v.forEach((x,i)=>{const y=norm(p,x)*h;g.fillRect(i*w/v.length+1,h-y,w/v.length-2,y)})}
+ paint()
+ c.onpointerdown=e=>{e.stopPropagation();c.setPointerCapture(e.pointerId);const v=n.params[k]=structuredClone(get(n,k))
+  const at=e=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)/b.width,y=1-(e.clientY-b.top)/b.height,ix=(q,m)=>Math.max(0,Math.min(m-1,Math.floor(q*m)))
+   if(Array.isArray(v[0]))v[ix(y,v.length)][ix(x,v[0].length)]=e.shiftKey?p.lo:denorm(p,.9);else v[ix(x,v.length)]=denorm(p,y);paint()}
+  at(e);c.onpointermove=at;c.onpointerup=()=>{c.onpointermove=c.onpointerup=null;soon()}}
+ c.title=Array.isArray(p.default[0])?'Harmonic (up) by time (right). Drag to raise, shift-drag to silence.':'Drag to edit'
+}
+function port(parent,n,dir,name,mod){
+ const p=el('div',`port ${dir}${mod?' mod':''}`,parent);Object.assign(p.dataset,{node:n.id,port:name||'',dir});p.title=dir=='out'?'Drag to an input':name+(mod?' (modulation)':'')
+ if(dir=='out')p.onpointerdown=e=>{e.stopPropagation();e.preventDefault()
+  const tmp=document.createElementNS('http://www.w3.org/2000/svg','path');tmp.setAttribute('stroke','#e8b04b');W.append(tmp);const a=centre(p)
+  const mv=e=>{const v=$('#view').getBoundingClientRect();tmp.setAttribute('d',curve(a,[(e.clientX-v.left-cam.x)/cam.z,(e.clientY-v.top-cam.y)/cam.z]))
+   S.querySelectorAll('.ok').forEach(x=>x.classList.remove('ok'));document.elementFromPoint(e.clientX,e.clientY)?.closest('.port.in')?.classList.add('ok')}
+  const up=e=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);tmp.remove()
+   const q=document.elementFromPoint(e.clientX,e.clientY)?.closest('.port.in');if(!q)return
+   const to=q.dataset.node,pt=q.dataset.port
+   if(reaches(to,n.id))return say('That would make a feedback loop, which patches cannot have.',1)
+   if(patch.edges.some(x=>x.from==n.id&&x.to==to&&x.port==pt))return
+   const edge={from:n.id,to,port:pt};if(q.classList.contains('mod'))edge.amount=.2;patch.edges.push(edge);changed()}
+  addEventListener('pointermove',mv);addEventListener('pointerup',up)}
+}
+const reaches=(a,b)=>a==b||patch.edges.some(e=>e.from==a&&reaches(e.to,b))
+const centre=p=>{const b=p.getBoundingClientRect(),v=$('#view').getBoundingClientRect();return[(b.left+b.width/2-v.left-cam.x)/cam.z,(b.top+b.height/2-v.top-cam.y)/cam.z]}
+const curve=([a,b],[c,d])=>{const k=Math.max(40,Math.abs(c-a)/2);return`M${a},${b}C${a+k},${b} ${c-k},${d} ${c},${d}`}
+function wires(){
+ W.replaceChildren()
+ for(const e of patch.edges){
+  const a=S.querySelector(`.port.out[data-node="${CSS.escape(e.from)}"]`),b=S.querySelector(`.port.in[data-node="${CSS.escape(e.to)}"][data-port="${e.port}"]`);if(!a||!b)continue
+  const d=curve(centre(a),centre(b)),mk=()=>{const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);W.append(p);return p}
+  const hit=mk();hit.setAttribute('class','hit');const line=mk();line.style.stroke=color(patch.nodes.find(n=>n.id==e.from).type);line.style.pointerEvents='none'
+  if(e.amount!==undefined)line.setAttribute('stroke-dasharray','5 4')
+  const t=document.createElementNS('http://www.w3.org/2000/svg','title');t.textContent=e.amount!==undefined?`Amount ${fmt(e.amount)}. Drag up or down to change, double-click to remove`:'Double-click to remove';hit.append(t)
+  hit.ondblclick=()=>{patch.edges=patch.edges.filter(x=>x!=e);changed()}
+  if(e.amount!==undefined)hit.onpointerdown=ev=>{const lim=spec(patch.nodes.find(n=>n.id==e.to)).params[e.port].log?6:1
+   drag(ev,(dx,dy)=>{e.amount=Math.max(-lim,Math.min(lim,e.amount-dy*lim/150));say(`${e.from} → ${e.to}.${e.port}: ${fmt(e.amount)}`)},soon)}
+ }
+}
+function drag(e,move,end){e.stopPropagation();let x=e.clientX,y=e.clientY,moved=false
+ const m=e=>{moved=true;move(e.clientX-x,e.clientY-y);x=e.clientX;y=e.clientY},u=()=>{removeEventListener('pointermove',m);removeEventListener('pointerup',u);if(moved)end?.()}
+ addEventListener('pointermove',m);addEventListener('pointerup',u)}
+const place=()=>{S.style.transform=`translate(${cam.x}px,${cam.y}px) scale(${cam.z})`}
+$('#view').onpointerdown=e=>{if(e.target.id=='view'||e.target.id=='world')drag(e,(dx,dy)=>{cam.x+=dx;cam.y+=dy;place()})}
+$('#view').addEventListener('wheel',e=>{e.preventDefault();const v=$('#view').getBoundingClientRect(),x=e.clientX-v.left,y=e.clientY-v.top,z=Math.min(2,Math.max(.25,cam.z*Math.exp(-e.deltaY*.0015)));
+ cam.x=x-(x-cam.x)*z/cam.z;cam.y=y-(y-cam.y)*z/cam.z;cam.z=z;place()},{passive:false})
+function untangle(){ // push overlapping nodes down
+ const b=patch.nodes.map(n=>{const e=S.querySelector(`.node[data-id="${CSS.escape(n.id)}"]`);return{n,w:e.offsetWidth+10,h:e.offsetHeight+14}}).sort((p,q)=>p.n.y-q.n.y)
+ b.forEach((p,i)=>{for(let again=true;again;){again=false;for(const q of b.slice(0,i))if(Math.abs(p.n.x-q.n.x)<p.w&&p.n.y<q.n.y+q.h&&q.n.y<p.n.y+p.h){p.n.y=q.n.y+q.h;again=true}}})
+ draw()}
+function frame(){const v=$('#view'),ns=[...S.querySelectorAll('.node')];if(!ns.length)return
+ const x0=Math.min(...ns.map(n=>n.offsetLeft)),y0=Math.min(...ns.map(n=>n.offsetTop)),x1=Math.max(...ns.map(n=>n.offsetLeft+n.offsetWidth)),y1=Math.max(...ns.map(n=>n.offsetTop+n.offsetHeight))
+ cam.z=Math.min(1,(v.clientWidth-40)/(x1-x0),(v.clientHeight-40)/(y1-y0));cam.x=(v.clientWidth-(x1-x0)*cam.z)/2-x0*cam.z;cam.y=20-y0*cam.z;place();wires()}
+
+// ---- sound
+let cache=new Map(),timer,version=0
+const changed=()=>{draw();soon()}
+const soon=()=>{version++;cache.clear();clearTimeout(timer);timer=setTimeout(async()=>{const v=version;try{const b=await note(0);if(v==version)spectrogram($('#pspec'),b)}catch(e){if(v==version)say(e.message,1)}},250)}
+const length=()=>Math.max(1,Math.min(4,(patch.span||2)*1.3))
+const note=s=>{if(!cache.has(s)){const p=api('/api/render',JSON.stringify({patch,semitones:s,seconds:length()})).then(r=>r.arrayBuffer()).then(b=>audio().decodeAudioData(b));p.catch(()=>cache.delete(s));cache.set(s,p)}return cache.get(s)}
+function sound(buf){const c=audio();c.resume();const s=c.createBufferSource(),g=c.createGain();g.gain.value=.7;s.buffer=buf;s.connect(g).connect(c.destination);s.start();return()=>{g.gain.setTargetAtTime(0,c.currentTime,.06);s.stop(c.currentTime+.5)}}
+const play=async s=>{try{return sound(await note(s))}catch(e){say(e.message,1)}}
+function spectrogram(c,buf){
+ const x=buf.getChannelData(0),N=1024,w=c.width=270,h=c.height=74,g=c.getContext('2d'),im=g.createImageData(w,h),cols=[];let max=1e-9
+ const step=Math.max(1,(x.length-N)/w)
+ for(let i=0;i<w;i++){const m=fftmag(x,Math.floor(i*step),N);cols.push(m);for(const v of m)max=Math.max(max,v)}
+ for(let i=0;i<w;i++)for(let j=0;j<h;j++){const f=40*(Math.min(10000,buf.sampleRate/2)/40)**(1-j/h),v=cols[i][Math.min(N/2-1,Math.round(f*N/buf.sampleRate))]
+  const q=Math.max(0,1+Math.log10(v/max+1e-9)/3.2),o=(j*w+i)*4;im.data[o]=23+209*q;im.data[o+1]=25+151*q*q;im.data[o+2]=28+60*q*q*q;im.data[o+3]=255}
+ g.putImageData(im,0,0)}
+function fftmag(x,o,N){const re=new Float32Array(N),im=new Float32Array(N),bits=Math.log2(N)
+ for(let i=0;i<N;i++){let r=0;for(let b=0;b<bits;b++)r|=(i>>b&1)<<bits-1-b;re[r]=(x[o+i]||0)*(.5-.5*Math.cos(2*Math.PI*i/N))}
+ for(let s=2;s<=N;s*=2)for(let k=0;k<s/2;k++){const a=-2*Math.PI*k/s,c=Math.cos(a),d=Math.sin(a);for(let i=k;i<N;i+=s){const j=i+s/2,p=re[j]*c-im[j]*d,q=re[j]*d+im[j]*c;re[j]=re[i]-p;im[j]=im[i]-q;re[i]+=p;im[i]+=q}}
+ return Array.from({length:N/2},(_,i)=>Math.hypot(re[i],im[i]))}
+
+// ---- target
+async function setTarget(data,name){try{
+ const b=await audio().decodeAudioData(data),off=new OfflineAudioContext(1,Math.max(1,Math.ceil(Math.min(b.duration,20)*info.sr)),info.sr),s=off.createBufferSource()
+ s.buffer=b;s.connect(off.destination);s.start();target=await off.startRendering()
+ spectrogram($('#tspec'),target);$('#playT').disabled=false;$('#fit').disabled=false;say(`Target: ${name}, ${target.duration.toFixed(2)} s`)}catch(e){say(`Could not read ${name} as audio.`,1)}}
+$('#pick').onclick=()=>$('#file').click()
+$('#file').onchange=async e=>{const f=e.target.files[0];if(f)setTarget(await f.arrayBuffer(),f.name);e.target.value=''}
+addEventListener('dragover',e=>{e.preventDefault();$('#drop').classList.add('over')})
+addEventListener('dragleave',()=>$('#drop').classList.remove('over'))
+addEventListener('drop',async e=>{e.preventDefault();$('#drop').classList.remove('over');const f=e.dataTransfer.files[0];if(f)setTarget(await f.arrayBuffer(),f.name)})
+let mr;$('#rec').onclick=async()=>{if(mr){mr.stop();return}
+ try{const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),ch=[];mr=new MediaRecorder(st)
+ mr.ondataavailable=e=>ch.push(e.data);mr.onstop=async()=>{st.getTracks().forEach(t=>t.stop());mr=null;$('#rec').textContent='Record';setTarget(await new Blob(ch).arrayBuffer(),'recording')}
+ mr.start();$('#rec').textContent='Stop recording'}catch(e){say('Microphone unavailable: '+e.message,1)}}
+$('#playT').onclick=()=>sound(target)
+
+// ---- learning
+$('#fit').onclick=async()=>{try{
+ const head=JSON.stringify({patch,steps:+$('#steps').value,population:+$('#pop').value,max_seconds:+$('#secs').value,warm:$('#warm').checked})+'\n'
+ const {id}=await(await api('/api/fit',new Blob([head,target.getChannelData(0)]))).json()
+ busy(true);say('Starting…');poll(id)}catch(e){say(e.message,1)}}
+$('#stop').onclick=async()=>{await api('/api/cancel','');polling=0;busy(false);say('Stopped. The patch keeps the best values so far.');soon()}
+const busy=b=>{$('#fit').disabled=b||!target;$('#stop').disabled=!b;$('#preset').disabled=$('#add').disabled=$('#load').disabled=b;S.style.pointerEvents=b?'none':''}
+async function poll(id){polling=id;let last=-1
+ while(polling==id){let j;try{j=await(await api('/api/job')).json()}catch(e){busy(false);return say('Lost contact with the server.',1)}
+  if(polling!=id)return
+  if(j.status=='error'){busy(false);return say(j.error,1)}
+  if(j.patch&&j.step!=last){last=j.step;patch=j.patch;draw();chart(j.history,j.steps)
+   say(`Step ${j.step} of ${j.steps}, ${j.population} candidate${j.population>1?'s':''}. Distance ${j.loss.toFixed(3)}, down from ${j.start_loss.toFixed(3)}.`)
+   try{spectrogram($('#pspec'),await audio().decodeAudioData(await(await api('/api/job/audio')).arrayBuffer()))}catch{}}
+  if(j.status=='done'){busy(false);say(`Done. Distance ${j.loss.toFixed(3)}, down from ${j.start_loss.toFixed(3)}.`);cache.clear();version++;return}
+  await new Promise(r=>setTimeout(r,300))}}
+function chart(h,steps){const c=$('#curve'),g=c.getContext('2d'),w=c.width=540,H=c.height=148,m=Math.max(...h.map(p=>p[1]))
+ g.strokeStyle='#e8b04b';g.lineWidth=3;g.beginPath();h.forEach(([s,l],i)=>g[i?'lineTo':'moveTo'](8+s/steps*(w-16),H-8-l/m*(H-34)));g.stroke()
+ g.fillStyle='#98a0a8';g.font='20px system-ui';g.fillText('distance to target',10,20)}
+
+// ---- toolbar and keyboard
+$('#play').onclick=()=>play(0)
+$('#preset').onchange=e=>{patch=structuredClone(info.presets[e.target.value]);e.target.selectedIndex=0;changed();untangle();frame()}
+$('#add').onchange=e=>{const type=e.target.value,v=$('#view');e.target.selectedIndex=0;let k=1;while(patch.nodes.some(n=>n.id==type.toLowerCase()+k))k++
+ patch.nodes.push({id:type.toLowerCase()+k,type,x:(v.clientWidth/2-cam.x)/cam.z-100,y:(v.clientHeight/3-cam.y)/cam.z,params:{},lock:[]});changed()}
+$('#save').onclick=()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(patch,null,1)],{type:'application/json'}));a.download='patch.json';a.click()}
+$('#load').onclick=()=>$('#pfile').click()
+$('#pfile').onchange=async e=>{try{const p=JSON.parse(await e.target.files[0].text());if(!p.nodes?.every(n=>info.nodes[n.type]))throw 0;p.edges??=[];p.nodes.forEach(n=>{n.params??={};n.x??=0;n.y??=0});patch=p;changed();frame()}catch{say('That file is not a gradsynth patch.',1)}e.target.value=''}
+const held=new Map()
+const down=s=>{if(held.has(s))return;const p=play(s);held.set(s,p);$(`#keys [data-s="${s}"]`)?.classList.add('down')}
+const up=s=>{held.get(s)?.then(f=>f?.());held.delete(s);$(`#keys [data-s="${s}"]`)?.classList.remove('down')}
+function keys(){const K=$('#keys'),black=[1,3,6,8,10];let w=0;const total=22
+ for(let s=-17;s<=19;s++){const pc=(s%12+12)%12,b=black.includes(pc),k=el('button',b?'b':'w',K);k.dataset.s=s;k.tabIndex=-1;k.ariaLabel=`${s} semitones`
+  if(b)k.style.left=`calc(${w/total*100}% - 1.7%)`;else w++
+  k.onpointerdown=e=>{e.preventDefault();down(s)};k.onpointerup=k.onpointerleave=()=>up(s)}}
+const map='awsedftgyhujk'
+const typing=e=>e.target.matches('input[type=number],select')||e.ctrlKey||e.metaKey||e.altKey
+addEventListener('keydown',e=>{const s=map.indexOf(e.key.toLowerCase());if(s>=0&&!e.repeat&&!typing(e))down(s)})
+addEventListener('keyup',e=>{const s=map.indexOf(e.key.toLowerCase());if(s>=0)up(s)})
+;(async()=>{info=await(await api('/api/info')).json();$('#device').textContent=`Learning on ${info.device}`
+ $('#preset').append(new Option('Preset patches…',''),...Object.keys(info.presets).map(k=>new Option(k)))
+ const groups={};for(const[k,t]of Object.entries(info.nodes))if(k!='Out')(groups[t.family]??=[]).push(new Option(k))
+ $('#add').append(new Option('Add node…',''),...Object.entries(groups).map(([f,o])=>{const g=el('optgroup');g.label=f;g.append(...o);return g}))
+ patch=structuredClone(info.presets.subtractive);keys();draw();untangle();frame();soon()})()
+</script>

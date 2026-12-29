@@ -108,8 +108,8 @@ def main():
         return p
 
     def fitting(p):
-        p.add_argument("--steps", type=int, default=300)
-        p.add_argument("--population", type=int, default=12)
+        p.add_argument("--steps", type=int, default=200)
+        p.add_argument("--population", type=int, default=8)
         p.add_argument("--max-seconds", type=float, default=2.)
         p.add_argument("--sr", type=int, default=44100)
         p.add_argument("--seed", type=int, default=0)

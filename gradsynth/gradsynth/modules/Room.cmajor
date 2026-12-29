@@ -13,26 +13,41 @@ processor Room
     let times = float[8] (0.02973f, 0.03371f, 0.03719f, 0.04111f, 0.04437f, 0.04903f, 0.05317f, 0.05861f);
     float[8][16384] lines;
     float[16384] pre;
-    float[8] low;
+    float[8] low, delays, gains;
+    float preDelay;
+    int countdown;
     wrap<16384> pos;
+
+    // The knobs move slowly, so their exponentials need not run on every sample.
+    void updateCoefficients()
+    {
+        let fs = float (processor.frequency);
+        preDelay = min (predelay * 0.001f * fs, 16000.0f);
+
+        for (wrap<8> i)
+        {
+            delays[i] = min (times[i] * size * fs, 16000.0f);
+            gains[i] = exp (-6.9078f * delays[i] / (fs * decay));
+        }
+    }
 
     void main()
     {
-        let fs = float (processor.frequency);
-
         loop
         {
+            if (countdown == 0) { updateCoefficients(); countdown = 32; }
+            --countdown;
+
             pre[pos] = in;
-            let feed = pre.readLinearInterpolated (float (pos) - min (predelay * 0.001f * fs, 16000.0f) + 16384.0f);
+            let feed = pre.readLinearInterpolated (float (pos) - preDelay + 16384.0f);
             float[8] x;
             float sum;
 
             for (wrap<8> i)
             {
-                let delay = min (times[i] * size * fs, 16000.0f);
-                let y = lines[i].readLinearInterpolated (float (pos) - delay + 16384.0f);
+                let y = lines[i].readLinearInterpolated (float (pos) - delays[i] + 16384.0f);
                 low[i] = y + damping * (low[i] - y);
-                x[i] = low[i] * exp (-6.9078f * delay / (fs * decay));
+                x[i] = low[i] * gains[i];
                 sum += x[i];
             }
 

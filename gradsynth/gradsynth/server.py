@@ -117,7 +117,7 @@ class App:
         self.device, self.sr, self.job, self.plugin = device, sr, Job(), None
 
     def options(self, q):
-        return dict(steps=number(q, "steps", 300, 5, 5000, int), population=number(q, "population", 12, 1, 256, int),
+        return dict(steps=number(q, "steps", 200, 5, 5000, int), population=number(q, "population", 8, 1, 256, int),
                     max_seconds=number(q, "max_seconds", 2, 0.05, 12), warm=bool(q.get("warm", True)), device=str(self.device))
 
     def plug(self):

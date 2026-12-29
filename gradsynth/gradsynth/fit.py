@@ -163,7 +163,7 @@ def _initialise(problem, pop, spread, gen, warm):
     return u
 
 
-def fit(patch, targets, sr=44100, steps=300, population=12, lr=0.08, spread=0.6, transport=0.5,
+def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, transport=0.5,
         max_seconds=2.5, warm=True, seed=0, device=None, report_every=10, normalise=True):
     """Generator of Progress. The last one has done=True and holds the result.
 

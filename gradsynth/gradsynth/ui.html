@@ -129,8 +129,8 @@ footer{position:absolute;left:0;right:0;bottom:0;height:118px;display:flex;flex-
  <div id="drop"><span id="tname">Drop a recording of one hit here</span><div class="pair" style="margin-top:6px"><button id="pick">Browse...</button><button id="rec">Record</button><button id="playT" disabled>Play</button></div></div>
  <canvas class="lcd" id="tspec"></canvas>
  <h2>Learn</h2>
- <div class="pair"><label>Steps <input id="steps" type="number" value="300" min="5" max="5000"></label>
- <label>Candidates <input id="pop" type="number" value="12" min="1" max="256"></label>
+ <div class="pair"><label>Steps <input id="steps" type="number" value="200" min="5" max="5000"></label>
+ <label>Candidates <input id="pop" type="number" value="8" min="1" max="256"></label>
  <label>Seconds <input id="secs" type="number" value="1.5" min="0.05" max="12" step="0.1"></label></div>
  <label><input id="warm" type="checkbox" checked> Start from detected pitch and partials</label>
  <div class="pair"><button id="fit" class="gel" disabled>Learn It!</button><button id="stop" class="gel red" disabled>Stop</button></div>
@@ -290,7 +290,7 @@ $('#undo').onclick=()=>{if(polling||!past.length)return;now=past.pop();patch=JSO
 
 // ---- code window
 function edit(n){editing=n.id;const own=n.type=='Custom';$('#ctitle').textContent=`CMAJOR.EXE - ${n.id}${own?'':' (read only)'}`;$('#code').value=own?n.code:info.nodes[n.type].source
- $('#code').readOnly=!own;$('#compile').hidden=!own;$('#fork').hidden=own||n.type=='Out';$('#cerr').textContent='';$('#cinfo').textContent='';open_('wCode');$('#code').focus()}
+ $('#code').readOnly=!own;$('#compile').hidden=!own;$('#fork').hidden=own||n.type=='Out';$('#cerr').textContent='';$('#cinfo').textContent='';open_('wCode');$('#code').setSelectionRange(0,0);$('#code').scrollTop=0;$('#code').focus()}
 async function compile(){const n=nodeOf(editing);if(!n)return $('#cerr').textContent='That module is no longer in the patch.'
  if(polling)return $('#cerr').textContent='Stop learning first.'
  $('#cinfo').textContent='Compiling...';$('#cerr').textContent=''

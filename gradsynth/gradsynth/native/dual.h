@@ -11,7 +11,7 @@
 namespace ad
 {
 constexpr int LANES = 16;
-typedef float Lanes __attribute__ ((vector_size (LANES * 4)));
+typedef float Lanes __attribute__ ((vector_size (LANES * 4), aligned (4)));
 
 template <typename T>
 struct Dual

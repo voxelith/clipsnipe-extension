@@ -45,7 +45,8 @@ keyboard or pad (**Connect MIDI**; needs a browser with Web MIDI). Note 60 is th
 patch's own pitch.
 
 - The patch runs as WebAssembly in the browser's audio thread, eight voices at most.
-  It is the same Cmajor code that was learned, and output matches the training render.
+  It is the same Cmajor code that was learned, and output matches the training
+  render, apart from a soft ceiling that keeps loud rolls from clipping.
 - Knobs act while the sound rings. Changing modules, cables or custom code recompiles
   in the background, about a second each; the first one after installing takes longer.
 - **Restrike same drum** adds each hit to the drum that is already ringing, so rolls
@@ -123,23 +124,36 @@ those plugin settings too, giving you pairs of plugin and synth settings.
 ## Measurements
 
 Default settings, 1.5 s, one seed. Distance starts at the best untrained candidate;
-0 is identical, and lower is better. These took 20 to 105 s each on 4 CPU cores.
+0 is identical, and lower is better. These took 14 to 160 s each on 4 CPU cores.
 
 | Recording | Preset | Start | Learned |
 |---|---|---|---|
-| Taiko | taiko | 1.00 | 0.56 |
-| Tom | taiko | 0.96 | 0.59 |
-| Tubular bell | metal | 0.98 | 0.67 |
-| Woodblock | snap | 1.27 | 0.70 |
-| Timpani | taiko | 1.10 | 0.80 |
-| Kick | boom | 1.62 | 0.93 |
-| Acoustic snare | snap | 1.50 | 0.93 |
-| Orchestra hit | everything | 1.61 | 0.94 |
-| Electronic snare | snap | 2.19 | 1.39 |
-| Reverse cymbal | cymbal | 2.54 | 1.72 |
+| Woodblock | snap | 1.10 | 0.55 |
+| Taiko | taiko | 1.06 | 0.60 |
+| Tom | taiko | 1.10 | 0.68 |
+| Tubular bell | metal | 1.05 | 0.77 |
+| Timpani | taiko | 1.44 | 0.90 |
+| Kick | boom | 1.93 | 0.98 |
+| Orchestra hit | everything | 1.95 | 0.99 |
+| Acoustic snare | snap | 1.56 | 1.01 |
+| Electronic snare | snap | 2.40 | 1.66 |
+| Reverse cymbal | cymbal | 2.85 | 2.10 |
 
 The last two are poor matches. The presets are built around a strike and decay, so
 a swell needs a different patch.
+
+The cymbal, gong, conga and timbale presets come with settings learned from recordings,
+the first three from several strengths of hit at once. Average error over eight frequency
+bands from the strike onwards, each hit matched for peak level:
+
+| Preset | Hard hit | Softer hits |
+|---|---|---|
+| Cymbal | 4.2 dB | 4.9 dB |
+| Gong | 6.5 dB | 6.5 and 7.1 dB |
+| Conga | 3.2 dB | 2.9 and 2.7 dB |
+| Timbale | 2.8 dB | one strength only |
+
+Measured on an earlier version:
 
 - Recovering the pitch of the synth's own falling sub, from starts 10 to 25% away:
   15 of 16 within 1%.
@@ -162,6 +176,10 @@ a swell needs a different patch.
 Cmajor is GPLv3 or commercial. `setup` downloads it and nothing of it is stored here.
 Its licence says C++ generated from your own Cmajor code is yours. pedalboard, which
 hosts the plugins, is GPLv3.
+
+The learned presets hold parameters only, no audio. Cymbal, gong and conga were learned from
+the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) (CC0), and the
+timbale from the FluidR3 General MIDI soundfont (MIT).
 
 ## Tests
 

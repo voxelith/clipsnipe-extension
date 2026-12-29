@@ -2,8 +2,8 @@
 
 A node-based percussion synthesizer that learns sounds. Wire up a patch, give it
 a recording or point it at a plugin, and gradient descent sets the knobs. All DSP
-is written in [Cmajor](https://cmajor.dev), and a learned patch exports as a
-playable Cmajor instrument.
+is written in [Cmajor](https://cmajor.dev). A learned patch plays in real time in the
+editor and exports as a Cmajor instrument.
 
 This is a prototype, independent of the browser extension in the rest of this
 repository.
@@ -15,7 +15,7 @@ repository.
 ## Run it
 
 Needs Python 3.10 or later, git, and `clang++` or `g++` (without either, the
-`ziglang` package stands in).
+`ziglang` package stands in; it also builds the real-time player).
 
 ```bash
 cd gradsynth
@@ -38,14 +38,28 @@ Every command starts with `python -m gradsynth`:
 | `render out/taiko.json hit.wav --velocity 0.6` | Render a patch |
 | `export out/taiko.json MyDrum` | Write a playable `.cmajorpatch` |
 
+## Playing
+
+Click anywhere, wait for **ON AIR**, and play: mouse, computer keys A to K, or a MIDI
+keyboard or pad (**Connect MIDI**; needs a browser with Web MIDI). Note 60 is the
+patch's own pitch.
+
+- The patch runs as WebAssembly in the browser's audio thread, eight voices at most.
+  It is the same Cmajor code that was learned, and output matches the training render.
+- Knobs act while the sound rings. Changing modules, cables or custom code recompiles
+  in the background, about a second each; the first one after installing takes longer.
+- **Restrike same drum** adds each hit to the drum that is already ringing, so rolls
+  build up. Otherwise each hit is a fresh copy.
+- Esc silences everything.
+
 ## Modules
 
 | Family | Modules |
 |---|---|
 | Exciter | `Strike` (mallet or stick contact) |
-| Physical | `Membrane` (drum head), `Modal` (24 free resonances), `String` |
+| Physical | `Membrane` (drum head), `Plate` (cymbals, gongs), `Modal` (24 free resonances), `String` |
 | Subtractive | `Boom` (falling sub), `NoiseBands`, `Osc`, `Noise`, `Filter` |
-| FM | `Metal` (cymbals, gongs), `FMOp` |
+| FM | `Metal` (bells, clangs), `FMOp` |
 | Additive | `Additive` (16 harmonics) |
 | Effect | `Drive`, `Room` |
 | Control, utility | `Env`, `LFO`, `VCA`, `Mixer`, `Out` |
@@ -53,6 +67,15 @@ Every command starts with `python -m gradsynth`:
 
 Each is one file in `gradsynth/modules/`. Drop another in and it appears in the
 editor. The `{}` button on a node shows its code and can turn it into a custom copy.
+
+### Cymbals and gongs
+
+`Plate` is modal: 16 tonal modes with learned pitches, plus 320 that fill the spectrum
+up to 17 kHz as densely as a real plate does. What makes a crash is that a plate hit
+hard stops being linear, and energy climbs from low modes to high ones for a few tenths
+of a second after the strike. A full simulation of that is chaotic, so gradients through
+it are useless. `Plate` instead tracks the energy in 20 bands and passes it upward at a
+rate that grows with loudness. Soft hits just ring; hard ones bloom.
 
 ### Custom Cmajor code
 
@@ -125,8 +148,8 @@ a swell needs a different patch.
 
 ## Limits
 
-- Mono, one hit at a time. The editor renders each hit and then plays it; for
-  real-time playing, export.
+- Mono. Real-time playing happens in the browser; to play in a DAW, export.
+- `Plate` has about ten times as many modes as `Membrane`, so cymbals and gongs learn slowly.
 - An export is `.cmajor` source. Open it with the Cmajor plugin or tools, which can
   also build a VST3, AU or CLAP. Tables and modulation depths are fixed in the export.
 - The patch's structure is yours to choose; only its parameters are learned.

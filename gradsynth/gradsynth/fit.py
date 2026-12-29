@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from .audio import bands, detect_pitch, partials, prepare, resample
+from .audio import bands, detect_pitch, hardness, partials, prepare, resample
 from .graph import Graph
 from .loss import SpectralLoss
 
@@ -145,9 +145,11 @@ def _initialise(problem, pop, spread, gen, warm):
                 continue
             v = u[key]
             if p.learn == "f0" and guesses:
-                # A drum's strongest partial is often not its lowest, so spread the bets.
+                # A drum's strongest partial is often not its lowest, so spread the bets. Repeats of
+                # a guess fan out around it: a falling pitch has no single peak.
+                fan = torch.tensor([(0., 0.35, -0.25, 0.7, -0.5)[i // len(guesses) % 5] for i in range(pop)])
                 f = torch.tensor([guesses[i % len(guesses)] for i in range(pop)]) * shift
-                v[:] = p.from_value(f * torch.exp2(0.01 * torch.randn(pop, generator=gen)))
+                v[:] = p.from_value(f * torch.exp2(fan + 0.01 * torch.randn(pop, generator=gen)))
             elif p.learn.startswith("partials.") and len(found):
                 column = {"freq": 0, "amp": 1, "t60": 2}[p.learn[9:]]
                 n = min(len(found), p.size)
@@ -155,6 +157,8 @@ def _initialise(problem, pop, spread, gen, warm):
                 v[:, :n] = p.from_value(x)
                 if column == 1 and n < p.size:
                     v[:, n:] = p.from_value(p.lo * 2)
+            elif p.learn == "hardness":
+                v[:] = p.from_value(hardness(t.audio, sr) * torch.exp2(torch.tensor([(0, -1, -2, 1)[i % 4] for i in range(pop)])))
             elif p.learn.startswith("bands.") and p.size == len(amp):
                 v[:] = p.from_value(0.5 * amp if p.learn == "bands.amp" else t60)
             if v.dim() > 1:

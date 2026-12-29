@@ -123,7 +123,14 @@ def partials(x, sr, count):
         a, b, c = [float(v) for v in torch.log(m[max(k - 1, 0):k + 2] + 1e-9)] if 0 < k < len(m) - 1 else (0, 0, 0)
         shift = 0.5 * (a - c) / (a - 2 * b + c) if a - 2 * b + c < -1e-9 else 0.
         peaks.append(((k + max(-1, min(1, shift))) * sr / n, float(m[k])))
-        left[(f - f[k]).abs() < max(12., 0.02 * float(f[k]))] = 0
+        # Remove the whole hump, out to where the level turns up again, or a quickly
+        # fading partial would be reported many times over.
+        for step in (1, -1):
+            j, floor = k, float(m[k])
+            while 0 <= j < len(m) and (float(m[j]) < 1.5 * floor or abs(j - k) * sr / n < 6):
+                floor = min(floor, float(m[j]))
+                left[j] = 0
+                j += step
     if not peaks:
         return np.zeros((0, 3))
     size = 2048
@@ -154,3 +161,17 @@ def bands(x, sr, count=10):
         t60.append(_slope_t60(curve, 128 / sr))
     level = np.array(level)
     return 10 ** ((level - level.max()) / 20), np.array(t60)
+
+
+def hardness(x, sr):
+    """The mallet's spectrum in the first 20 ms, as the Hz over which level falls by a factor of e."""
+    k = int(x.abs().gt(0.05 * x.abs().max()).float().argmax())
+    y = torch.nn.functional.pad(x[max(0, k - 32):][:int(0.02 * sr)], (0, 4096))[:4096]
+    m = torch.fft.rfft(y).abs().numpy()
+    f = np.arange(len(m)) * sr / 4096
+    edges = np.geomspace(300, min(12000, sr * 0.45), 12)
+    level = [np.log(np.sqrt((m[(f >= a) & (f < b)] ** 2).mean()) + 1e-9) for a, b in zip(edges, edges[1:])]
+    level, centre = np.array(level), (edges[1:] + edges[:-1]) / 2
+    loud = level > level.max() - 4  # 35 dB; below that is the recording's noise floor
+    slope = np.polyfit(centre[loud], level[loud], 1)[0] if loud.sum() > 2 else -1 / 300
+    return float(np.clip(-1 / slope if slope < -1e-6 else 20000., 100, 20000))

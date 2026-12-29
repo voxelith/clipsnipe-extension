@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .cmajor import CmajorError, Library, generate
+from .cmajor import CmajorError, Library, generate, live
 
 MODULES = Path(__file__).with_name("modules")
 RESERVED = {"trigger", "pitch"}
@@ -50,6 +50,7 @@ class P:
     name: str = ""
     unit: str = ""
     learn: str = ""
+    needs: str = ""  # an input port; without a cable there, the parameter does nothing
 
     def to_value(self, u):
         x = torch.sigmoid(u)
@@ -117,7 +118,7 @@ def _describe(type, source, family, help):
         clip = lambda v: min(max(v, lo), hi)
         params[name] = P(float(lo), float(hi), [clip(init * a.get("spacing", 1) ** i) for i in range(size)] if size else clip(init),
                          log, bool(a.get("phase")), kind == "stream", size, "float" if scalar == "float64" else scalar,
-                         str(a.get("name", name)), str(a.get("unit", "")), str(a.get("learn", "")))
+                         str(a.get("name", name)), str(a.get("unit", "")), str(a.get("learn", "")), str(a.get("needs", "")))
     for e in info["outputs"]:
         if e["endpointType"] != "stream" or e["dataType"]["type"] != "float32":
             raise PatchError(f"{type}: output `{e['endpointID']}` must be `output stream float`; nodes are mono")
@@ -374,7 +375,14 @@ processor NoteIn
         return self._library
 
     def _build(self, precise=False):
-        return Library(self.source(), [(f"p{self.offset[k]}", p.size, p.kind) for k, p in self.spec.items()], precise)
+        return Library(self.source(), self._endpoints(), precise)
+
+    def _endpoints(self):
+        return [(f"p{self.offset[k]}", p.size, p.kind) for k, p in self.spec.items()]
+
+    def live(self):
+        """WebAssembly that plays this patch in real time."""
+        return live(self.source(), self._endpoints())
 
     # ---- parameters
 
@@ -382,7 +390,8 @@ processor NoteIn
         i, name = key.rsplit(".", 1)
         if i == "edge":
             return bool(self.patch["edges"][int(name)].get("lock"))
-        return name in self.nodes[i].get("lock", []) or self.spec[key].kind != "float"
+        p = self.spec[key]
+        return name in self.nodes[i].get("lock", []) or p.kind != "float" or bool(p.needs and p.needs not in self.incoming[i])
 
     def current(self, key):
         i, name = key.rsplit(".", 1)

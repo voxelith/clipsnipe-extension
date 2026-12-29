@@ -1,4 +1,10 @@
 """Starting patches for cinematic percussion."""
+import copy
+import json
+from pathlib import Path
+
+# Settings learned from recordings of real instruments (sources in the README), by preset and node.
+LEARNED = json.loads((Path(__file__).parent / "learned.json").read_text(encoding="utf-8"))
 
 
 def _n(id, type, x, y, lock=(), **params):
@@ -42,14 +48,41 @@ def metal():
         edges=[_e("modes", "mix.a"), _e("ping", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
 
 
-def cymbal():
-    """Gongs, cymbals and scrapes: FM metal with banded noise."""
+def _plate(level, stick, **plate):
     return dict(
-        nodes=[_n("clang", "Metal", 20, 20, freq=320., decay=3.), _n("sizzle", "NoiseBands", 290, 20, level=0.4),
-               _n("mix", "Mixer", 560, 20), _n("tone", "Filter", 830, 20, cutoff=300., mode=1.8), _n("fenv", "Env", 560, 420, decay=0.8),
-               _n("room", "Room", 1100, 20, mix=0.1), _n("out", "Out", 1370, 20, level=3.3)],
-        edges=[_e("clang", "mix.a"), _e("sizzle", "mix.b"), _e("mix", "tone.in"), _e("fenv", "tone.cutoff", 0.5),
-               _e("tone", "room.in"), _e("room", "out.in")])
+        nodes=[_n("stick", "Strike", 20, 20, **stick), _n("plate", "Plate", 290, 20, **plate),
+               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.02), _n("room", "Room", 830, 20, mix=0.05), _n("out", "Out", 1100, 20, level=level)],
+        edges=[_e("plate", "mix.a"), _e("stick", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
+
+
+def cymbal():
+    """Suspended, crash and ride cymbals: a dense plate that crashes harder the harder it is hit."""
+    return _plate(2.5, dict(contact=0.3, grit=0.4), cascade=20., tonal=0.1)
+
+
+def gong():
+    """Gongs and tam-tams: heavy low plate, soft mallet, slow bloom into the shimmer."""
+    return _plate(2.8, dict(contact=6., grit=0.1), low=70., bend=1.8, hardness=500., velHard=0.8,
+                  decay=16., decayHigh=2.5, cascade=150., tonal=0.5, glide=-0.01,
+                  freqs=[round(82 * 1.22 ** k, 1) for k in range(16)])
+
+
+def _hand_drum(level, strike, head, body, slap):
+    return dict(
+        nodes=[_n("strike", "Strike", 20, 20, **strike), _n("head", "Membrane", 290, 20, hit=0.01, **head), _n("body", "Modal", 290, 420, hit=0.3, **body),
+               _n("slap", "NoiseBands", 20, 420, **slap), _n("mix", "Mixer", 560, 20, gainA=0.5, gainB=1., gainC=0.5),
+               _n("room", "Room", 830, 20, mix=0.04, size=0.6, decay=0.8), _n("out", "Out", 1100, 20, level=level)],
+        edges=[_e("strike", "head.in"), _e("head", "mix.a"), _e("body", "mix.b"), _e("slap", "mix.c"), _e("mix", "room.in"), _e("room", "out.in")])
+
+
+def conga():
+    """Congas and bongos: a hand on thick skin, over the free modes of a real, unevenly tuned drum."""
+    return _hand_drum(0.3, dict(contact=2., grit=0.1), dict(freq=165., decay=0.7, position=0.6, glide=0.03), {}, dict(level=0.15))
+
+
+def timbale():
+    """Timbales: a stick on a tight thin head over a ringing steel shell."""
+    return _hand_drum(0.3, dict(contact=0.5, grit=0.05), dict(freq=270., decay=1., damping=0.3, position=0.5, uneven=0.02, glide=0.02), {}, dict(level=0.15))
 
 
 def snap():
@@ -82,8 +115,11 @@ def everything():
                _e("tone", "mix.f"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
 
 
-PRESETS = {f.__name__: f for f in (taiko, boom, metal, cymbal, snap, braam, everything)}
+PRESETS = {f.__name__: f for f in (taiko, conga, timbale, boom, metal, cymbal, gong, snap, braam, everything)}
 
 
 def get(name):
-    return PRESETS[name]()
+    patch = PRESETS[name]()
+    for n in patch["nodes"]:
+        n["params"].update(copy.deepcopy(LEARNED.get(name, {}).get(n["id"], {})))
+    return patch

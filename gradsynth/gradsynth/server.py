@@ -153,6 +153,11 @@ class App:
     def post_source(self, q):
         return {"source": Graph(q["patch"]).source({"name": "Patch", "root": 60})}
 
+    def post_live(self, q):
+        """A JSON line naming the parameters in order, then the WebAssembly."""
+        g = Graph(q["patch"])
+        return json.dumps([[k, p.size] for k, p in g.spec.items()]).encode() + b"\n" + g.live(), "application/octet-stream"
+
     def post_export(self, q):
         with TemporaryDirectory() as tmp:
             export_patch(q["patch"], tmp, str(q.get("name") or "Learned Hit")[:60], number(q, "root", 60, 0, 127, int))

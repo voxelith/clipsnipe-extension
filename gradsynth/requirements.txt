@@ -1,4 +1,4 @@
 torch>=2.2
 numpy
 pedalboard>=0.9   # VST3/AU hosting and audio file formats
-ziglang           # C++ compiler, used only where clang++ or g++ is missing
+ziglang           # builds the real-time player (WebAssembly); also the C++ compiler where clang++ and g++ are missing

@@ -1,5 +1,5 @@
 // family: physical
-// Struck circular drum head: 16 Bessel modes with strike position, damping and tension glide. Toms, taikos, timpani.
+// Struck circular drum head: 16 Bessel modes with strike position, tension glide and uneven tuning.
 processor Membrane
 {
     input event float trigger;
@@ -11,6 +11,7 @@ processor Membrane
     input value float decay [[ name: "Decay", min: 0.05, max: 12, init: 1.2, log: true, unit: "s" ]];
     input value float damping [[ name: "Damping", min: 0.01, max: 8, init: 0.8, log: true ]];
     input value float spread [[ name: "Mode spread", min: 0.5, max: 1.6, init: 1, phase: true ]];
+    input value float uneven [[ name: "Uneven tuning", min: 0, max: 0.1, init: 0.004, phase: true ]];
     input value float glide [[ name: "Tension glide", min: 0, max: 1.5, init: 0.15 ]];
     input value float glideTime [[ name: "Glide time", min: 0.005, max: 1, init: 0.06, log: true, unit: "s" ]];
     input value float velBright [[ name: "Vel > bright", min: 0, max: 2, init: 0.6 ]];
@@ -22,6 +23,7 @@ processor Membrane
                             0.0f, 5.0f, 3.0f, 6.0f, 1.0f, 4.0f, 7.0f, 2.0f);
 
     float[16] re, im, gains, coefRe, coefIm;
+    float[16] re2, im2, coefRe2, coefIm2; // each mode's twin, a little sharper: real heads are never tuned evenly
     float velocity, glideEnv, impulse;
     bool struck;
     int countdown;
@@ -66,6 +68,8 @@ processor Membrane
             let audible = clamp ((nyquist - f) / (0.1f * nyquist), 0.0f, 1.0f);
             coefRe[i] = audible * radius * cos (w);
             coefIm[i] = audible * radius * sin (w);
+            coefRe2[i] = audible * radius * cos (w * (1.0f + uneven));
+            coefIm2[i] = audible * radius * sin (w * (1.0f + uneven));
         }
 
         glideEnv *= exp (-32.0f / (glideTime * float (processor.frequency)));
@@ -79,17 +83,21 @@ processor Membrane
             if (countdown == 0) { updateCoefficients(); countdown = 32; }
             --countdown;
 
-            let x = in + impulse;
+            let x = in + impulse + 1.0e-18f; // the last term keeps fading modes out of slow denormal arithmetic
             impulse = 0;
             float sum;
 
             for (wrap<16> i)
             {
-                let a = re[i] + x * gains[i];
+                let a = re[i] + 0.6f * x * gains[i];
                 let b = im[i];
                 re[i] = a * coefRe[i] - b * coefIm[i];
                 im[i] = a * coefIm[i] + b * coefRe[i];
-                sum += im[i];
+                let c = re2[i] + 0.4f * x * gains[i];
+                let d = im2[i];
+                re2[i] = c * coefRe2[i] - d * coefIm2[i];
+                im2[i] = c * coefIm2[i] + d * coefRe2[i];
+                sum += im[i] + im2[i];
             }
 
             out <- sum;

@@ -109,6 +109,11 @@ fieldset{border:2px groove #fff;margin:0;padding:5px 8px;display:flex;flex-direc
 #start button:hover{background:navy;color:#fff}#start b{padding:5px 8px 1px}
 footer{position:absolute;left:0;right:0;bottom:0;height:118px;display:flex;flex-direction:column}
 #rack{flex:1;display:flex;gap:14px;align-items:center;padding:5px 12px;background:linear-gradient(#3a3a3a,#161616 60%,#000);color:#ddd;border-top:3px solid #b8860b;min-height:0}
+#live{display:flex;flex-direction:column;gap:4px;align-items:center;flex:none}
+#ledLive{width:104px;background:#300;color:#a55;border:3px outset #888;border-radius:4px;font:bold 14px Impact,"Arial Narrow",sans-serif;letter-spacing:1px}
+#ledLive.on{background:radial-gradient(#ff6a4a,#d00);color:#fff;box-shadow:0 0 14px #f20;text-shadow:0 0 5px #fff}
+#cpu{font:11px "Courier New",monospace;color:#3f6;background:#010;border:1px inset #555;width:104px;text-align:center;white-space:nowrap;overflow:hidden}
+.opts{display:flex;flex-direction:column;gap:5px;flex:none}.opts button{color:#000}#rack input[type=range]{width:110px}
 #keys{display:flex;position:relative;height:70px;flex:1}
 #keys button{padding:0;touch-action:none;box-shadow:none}
 #keys .w{flex:1;background:linear-gradient(#ddd,ivory 20%,#fff 85%,#bbb);border:1px solid #333;border-radius:0 0 5px 5px}
@@ -166,7 +171,10 @@ footer{position:absolute;left:0;right:0;bottom:0;height:118px;display:flex;flex-
 </div></div>
 
 <div class="win" id="start" hidden></div>
-<footer><div id="rack"><div id="keys"></div><label>Velocity <output id="velv">127</output><br><input id="vel" type="range" min="1" max="127" value="127"></label><span>Red key = the patch's own pitch.<br>Or type A to K.</span></div>
+<footer><div id="rack"><div id="keys"></div><div id="live"><button id="ledLive" title="Real-time engine">OFF AIR</button><output id="cpu">CLICK TO START</output></div>
+<div class="opts"><label>Velocity <output id="velv">127</output><br><input id="vel" type="range" min="1" max="127" value="127"></label><button id="midi">Connect MIDI</button></div>
+<div class="opts"><label title="On: hits add to what is already ringing, so rolls build up. Off: every hit is a new copy."><input id="again" type="checkbox"> Restrike same drum</label><button id="hush">Silence (Esc)</button></div>
+<span>Red key = own pitch.<br>Or type A to K.</span></div>
 <div id="task"><button id="bStart"><b>⊞ Start</b></button><button data-open="wPlug">Plugin</button><button data-open="wData">Dataset</button><button id="custom">New Custom Module</button><span class="tray" id="device"></span></div></footer>
 <input id="file" type="file" accept="audio/*" hidden><input id="pfile" type="file" accept=".json" hidden>
 <script>
@@ -224,7 +232,7 @@ function knob(K,n,k,p){
  const dial=el('div','dial',d),i=el('i','',dial),v=el('div','v',d);dial.tabIndex=0;dial.role='slider';dial.ariaLabel=`${n.id} ${p.name}`;dial.ariaValueMin=p.lo;dial.ariaValueMax=p.hi
  let x
  const show=()=>{const q=get(n,k);i.style.setProperty('--a',-135+270*norm(p,q)+'deg');v.textContent=p.kind=='bool'?(q?'ON':'OFF'):fmt(q)+(p.unit?' '+p.unit:'');dial.ariaValueNow=q;dial.ariaValueText=v.textContent}
- const move=dx=>{x=Math.min(1,Math.max(0,x+dx));n.params[k]=denorm(p,x);show()},step=p.kind=='float'?.01:1/(p.hi-p.lo)
+ const move=dx=>{x=Math.min(1,Math.max(0,x+dx));n.params[k]=denorm(p,x);show();tweak()},step=p.kind=='float'?.01:1/(p.hi-p.lo)
  dial.onpointerdown=e=>{x=norm(p,get(n,k));dial.focus();e.preventDefault();drag(e,(_,dy,e)=>move(-dy/(e.shiftKey?1200:170)),soon)}
  dial.onkeydown=e=>{const s={ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1,PageUp:10,PageDown:-10}[e.key];if(s){e.preventDefault();x=norm(p,get(n,k));move(s*step);soon()}}
  dial.ondblclick=()=>{delete n.params[k];show();soon()}
@@ -235,7 +243,7 @@ function bars(c,n,k,p){
   v.forEach((x,i)=>{const y=Math.max(2,norm(p,x)*h);g.fillRect(i*w/v.length+1,h-y,w/v.length-2,y)})}
  paint();c.title=`${p.name}, ${p.size} values. Drag to edit`
  c.onpointerdown=e=>{e.stopPropagation();c.setPointerCapture(e.pointerId);const v=n.params[k]=[...get(n,k)]
-  const at=e=>{const b=c.getBoundingClientRect();v[Math.max(0,Math.min(v.length-1,Math.floor((e.clientX-b.left)/b.width*v.length)))]=denorm(p,1-(e.clientY-b.top)/b.height);paint()}
+  const at=e=>{const b=c.getBoundingClientRect();v[Math.max(0,Math.min(v.length-1,Math.floor((e.clientX-b.left)/b.width*v.length)))]=denorm(p,1-(e.clientY-b.top)/b.height);paint();tweak()}
   at(e);c.onpointermove=at;c.onpointerup=()=>{c.onpointermove=c.onpointerup=null;soon()}}
 }
 function port(parent,n,dir,name,mod){
@@ -264,7 +272,7 @@ function wires(){
   const t=document.createElementNS(NS,'title');t.textContent=e.amount!==undefined?`Amount ${fmt(e.amount)}. Drag up or down to change, double-click to unplug`:'Double-click to unplug';hit.append(t)
   hit.ondblclick=()=>{patch.edges=patch.edges.filter(x=>x!=e);changed()}
   if(e.amount!==undefined)hit.onpointerdown=ev=>{const lim=spec(nodeOf(e.to)).params[e.port].log?6:1
-   drag(ev,(dx,dy)=>{e.amount=Math.max(-lim,Math.min(lim,e.amount-dy*lim/150));say(`${e.from} to ${e.to}.${e.port}: ${fmt(e.amount)}`)},soon)}
+   drag(ev,(dx,dy)=>{e.amount=Math.max(-lim,Math.min(lim,e.amount-dy*lim/150));say(`${e.from} to ${e.to}.${e.port}: ${fmt(e.amount)}`);tweak()},soon)}
  }
 }
 function drag(e,move,end){e.stopPropagation();let x=e.clientX,y=e.clientY,moved=false
@@ -286,7 +294,7 @@ async function use(p,title){ // validate, then show
  for(const n of p.nodes){n.params??={};n.x??=0;n.y??=0;if(n.type=='Custom')await learnCode(n.code??=info.template)}
  p.edges??=[];patch=p;if(title)$('#wEdit .bar span').textContent=title+' - gradsynth';changed();untangle();frame()}
 const commit=()=>{const s=JSON.stringify(patch);if(s!=now){if(now)past.push(now);if(past.length>100)past.shift();now=s}}
-$('#undo').onclick=()=>{if(polling||!past.length)return;now=past.pop();patch=JSON.parse(now);draw();refresh()}
+$('#undo').onclick=()=>{if(polling||!past.length)return;now=past.pop();patch=JSON.parse(now);draw();refresh();follow()}
 
 // ---- code window
 function edit(n){editing=n.id;const own=n.type=='Custom';$('#ctitle').textContent=`CMAJOR.EXE - ${n.id}${own?'':' (read only)'}`;$('#code').value=own?n.code:info.nodes[n.type].source
@@ -310,7 +318,7 @@ $('#src').onclick=guard(async()=>{const r=await json('source',{patch});editing=n
 // ---- sound
 let cache=new Map(),timer,version=0
 const changed=()=>{draw();soon()}
-const soon=()=>{commit();refresh()}
+const soon=()=>{commit();refresh();follow()}
 const refresh=()=>{version++;cache.clear();clearTimeout(timer);timer=setTimeout(async()=>{const v=version;try{const b=await note(0);if(v==version)spectrogram($('#pspec'),b)}catch(e){if(v==version)say(e.message,1)}},250)}
 const velocity=()=>+$('#vel').value/127
 const note=s=>{const key=s+':'+velocity();if(!cache.has(key)){const p=bytes('render',{patch,semitones:s,velocity:velocity(),seconds:3});p.catch(()=>cache.delete(key));cache.set(key,p)}return cache.get(key)}
@@ -400,8 +408,62 @@ const openData=guard(async()=>{open_('wData');const folder=$('#folder').value.tr
 $('#dopen').onclick=openData
 $('#dlearn').onclick=guard(async()=>poll((await json('dataset/learn',{...settings(),folder:$('#folder').value.trim()})).id))
 
+// ---- real time: the patch as WebAssembly in the audio thread
+const WORKLET=`class Live extends AudioWorkletProcessor{
+ constructor(){super();this.busy=this.frames=0;this.port.onmessage=e=>this.safely(()=>this.take(e.data))}
+ safely(f){try{return f()}catch(x){this.x=null;this.port.postMessage({error:String(x)})}}
+ take(d){
+  if(d.wasm){const m=new WebAssembly.Module(d.wasm),im={};for(const i of WebAssembly.Module.imports(m))(im[i.module]??={})[i.name]=()=>0
+   this.x=new WebAssembly.Instance(m,im).exports;this.x._initialize();this.x.start(sampleRate)}
+  if(!this.x)return
+  if(d.values){new Float32Array(this.x.memory.buffer,this.x.parameters(),d.values.length).set(d.values);this.x.update()}
+  if(d.hit)this.x.hit(d.hit,d.pitch,d.again?1:0)
+  if(d.hush)this.x.silence()}
+ process(_,[o]){if(!this.x)return true
+  const t=Date.now(),y=this.safely(()=>new Float32Array(this.x.memory.buffer,this.x.process(),128));if(!y)return true
+  for(const c of o)c.set(y);this.busy+=Date.now()-t;this.frames+=128
+  if(this.frames>=sampleRate){this.port.postMessage({load:this.busy/10*sampleRate/this.frames,ringing:this.x.ringing()});this.busy=this.frames=0}
+  return true}}
+registerProcessor('live',Live)`
+let engine,starting,liveKey='',layout=[],building=0,later
+// Only modules, code and cables need a recompile; everything else is parameter values.
+const shape=()=>JSON.stringify([patch.nodes.map(n=>[n.id,n.type,n.type=='Custom'?n.code:0]),patch.edges.map(e=>[e.from,e.output??0,e.to,e.port,e.amount===undefined])])
+const flat=()=>Float32Array.from(layout.flatMap(([k,size])=>{const i=k.lastIndexOf('.'),id=k.slice(0,i),name=k.slice(i+1),e=patch.edges[+name]
+ if(id=='edge')return e.amount??0
+ const n=nodeOf(id),p=spec(n).params[name],c=x=>Math.min(p.hi,Math.max(p.lo,x)),v=get(n,name);return size?v.map(c):c(v)}))
+const lamp=(t,on,more)=>{$('#ledLive').textContent=t;$('#ledLive').classList.toggle('on',on);$('#cpu').textContent=more}
+const power=()=>starting??=(async()=>{try{const c=audio();await c.resume()
+ const url=URL.createObjectURL(new Blob([WORKLET],{type:'text/javascript'}));await c.audioWorklet.addModule(url);URL.revokeObjectURL(url)
+ engine=new AudioWorkletNode(c,'live',{numberOfInputs:0,outputChannelCount:[1]});engine.connect(new GainNode(c,{gain:.7})).connect(c.destination)
+ engine.port.onmessage=({data:d})=>{if(d.error){liveKey='';lamp('OFF AIR',false,'CRASHED');say('The real-time engine stopped: '+d.error,1)}else if(liveKey)$('#cpu').textContent=`CPU ${d.load.toFixed(0)}% ${d.ringing} VOICE`}
+ await sync()}catch(e){if(!engine)starting=undefined;throw e}})()
+async function sync(){
+ if(!engine||!patch)return
+ const key=shape();if(key==liveKey){engine.port.postMessage({values:flat()});return}
+ const job=++building;lamp('TUNING',!!liveKey,'COMPILING')
+ try{const b=await(await api('live',{patch})).arrayBuffer();if(job!=building||shape()!=key)return
+  const cut=new Uint8Array(b).indexOf(10);layout=JSON.parse(new TextDecoder().decode(b.slice(0,cut)));liveKey=key
+  engine.port.postMessage({wasm:b.slice(cut+1),values:flat()});lamp('ON AIR',true,'READY')}
+ catch(e){if(job==building){liveKey='';lamp('OFF AIR',false,'SEE STATUS');say(e.message,1)}}}
+const follow=()=>{clearTimeout(later);if(engine&&shape()==liveKey){building++;lamp('ON AIR',true,'READY');sync()}else later=setTimeout(sync,300)}
+let frame_=0
+const tweak=()=>{if(engine&&liveKey)frame_||=requestAnimationFrame(()=>{frame_=0;if(shape()==liveKey)sync()})} // while a knob is being dragged
+const wake=guard(power)
+const strike=(s,v)=>{if(engine&&liveKey)engine.port.postMessage({hit:v,pitch:2**(s/12),again:$('#again').checked});else{play(s);wake()}}
+const hush=()=>engine?.port.postMessage({hush:1})
+$('#ledLive').onclick=wake;$('#hush').onclick=hush
+addEventListener('pointerup',wake,{once:true})
+$('#midi').onclick=guard(async()=>{if(!navigator.requestMIDIAccess)throw Error('This browser has no MIDI support. Try Chrome, Edge or Firefox.')
+ const m=await navigator.requestMIDIAccess(),listen=()=>{const all=[...m.inputs.values()].filter(i=>i.state=='connected')
+  for(const i of all)i.onmidimessage=({data:[st,a,b]})=>{const on=(st&240)==144&&b
+   if(on)strike(a-60,b/127)
+   if((st&224)==128)mark(a-60,!!on)
+   if((st&240)==176&&(a==120||a==123))hush()}
+  $('#midi').textContent=all.length?`MIDI: ${all.length} in`:'MIDI: none found'}
+ m.onstatechange=listen;listen();await power()})
+
 // ---- menus and keyboard
-$('#play').onclick=()=>play(0)
+$('#play').onclick=()=>strike(0,velocity())
 $('#tidy').onclick=()=>{untangle();frame()}
 $('#bNew').onclick=()=>use({nodes:[{id:'out',type:'Out',x:500,y:60}],edges:[]},'Untitled')
 const insert=async type=>{const v=$('#view');let k=1;while(nodeOf(type.toLowerCase()+k))k++
@@ -415,11 +477,11 @@ $('#export').onclick=guard(async()=>{const name=prompt('Name for the Cmajor patc
 $('#load').onclick=()=>$('#pfile').click()
 $('#pfile').onchange=guard(async e=>{const f=e.target.files[0];try{let p;try{p=JSON.parse(await f.text())}catch{throw Error('That is not a gradsynth patch.')}await use(p,f.name)}finally{e.target.value=''}})
 const held=new Set(),mark=(s,b)=>$(`#keys [data-s="${s}"]`)?.classList.toggle('down',b)
-const down=s=>{if(!held.has(s)){held.add(s);mark(s,true);play(s)}},up=s=>{held.delete(s);mark(s,false)} // hits ring out
+const down=s=>{if(!held.has(s)){held.add(s);mark(s,true);strike(s,velocity())}},up=s=>{held.delete(s);mark(s,false)} // hits ring out
 function keys(){const K=$('#keys'),black=[1,3,6,8,10];let w=0;for(let s=-24;s<=19;s++){const b=black.includes((s%12+12)%12),k=el('button',b?'b':'w',K);k.dataset.s=s;k.tabIndex=-1;k.ariaLabel=`${s} semitones`
   if(b)k.style.left=`calc(${w/26*100}% - 1.5%)`;else w++;k.onpointerdown=e=>{e.preventDefault();down(s)};k.onpointerup=k.onpointerleave=()=>up(s)}}
-const map='awsedftgyhujk',typing=e=>e.target.matches('input,select,textarea')||e.ctrlKey||e.metaKey||e.altKey
-addEventListener('keydown',e=>{const s=map.indexOf(e.key.toLowerCase());if(e.key.length==1&&s>=0&&!e.repeat&&!typing(e))down(s);if(e.key.toLowerCase()=='z'&&(e.ctrlKey||e.metaKey)&&!e.target.matches('input,textarea')){e.preventDefault();$('#undo').click()}})
+const map='awsedftgyhujk',typing=e=>e.target.matches('input:not([type=checkbox],[type=range]),select,textarea')||e.ctrlKey||e.metaKey||e.altKey
+addEventListener('keydown',e=>{const s=map.indexOf(e.key.toLowerCase());if(e.key=='Escape')hush();if(e.key.length==1&&s>=0&&!e.repeat&&!typing(e))down(s);if(e.key.toLowerCase()=='z'&&(e.ctrlKey||e.metaKey)&&!e.target.matches('input,textarea')){e.preventDefault();$('#undo').click()}})
 addEventListener('keyup',e=>{const s=map.indexOf(e.key.toLowerCase());if(e.key.length==1&&s>=0)up(s)})
 guard(async()=>{info=await json('info');$('#device').textContent=`Loss on ${info.device}`
  const st=$('#start');el('b','',st).textContent='Presets';for(const k of Object.keys(info.presets)){const b=el('button','',st);b.textContent='📁 '+k;b.onclick=guard(()=>use(structuredClone(info.presets[k]),k))}

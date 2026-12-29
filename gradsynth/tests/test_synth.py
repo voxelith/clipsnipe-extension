@@ -2,6 +2,7 @@
 import ctypes
 import http.client
 import json
+import shutil
 import subprocess
 import threading
 from http.server import ThreadingHTTPServer
@@ -171,6 +172,8 @@ HARNESS = """
 #include <string>
 #include <string_view>
 %s
+template <typename T> auto raw (T& x, int) -> decltype (x.value) { return x.value; }  // smoothed
+template <typename T> T raw (T& x, long) { return x; }                                // stepped
 extern "C" void play (int note, int velocity, int frames, float* out) {
     auto s = new Synth(); s->initialise (1, 44100.0);
     %s
@@ -194,7 +197,7 @@ def test_exported_instrument_sounds_like_training(name, tmp_path):
     cpp, info = generate((tmp_path / manifest["source"]).read_text())
     # Hosts apply `init` themselves, so do as they do.
     c = {True: "true", False: "false"}
-    sets = "".join(f"{{ std::decay_t<decltype (s->cmajState._v_{e['endpointID']}.value)> v = {c.get(i, i) if isinstance(i, bool) else i}; s->_setValue_{e['endpointID']} (s->cmajState, v, 0); }}"
+    sets = "".join(f"{{ decltype (raw (s->cmajState._v_{e['endpointID']}, 0)) v = {c.get(i, i) if isinstance(i, bool) else i}; s->_setValue_{e['endpointID']} (s->cmajState, v, 0); }}"
                    for e in info["inputs"] if e.get("purpose") == "parameter" for i in [e["annotation"]["init"]])
     (tmp_path / "h.cpp").write_text(HARNESS % (cpp[cpp.index("struct Synth"):], sets))
     r = subprocess.run([*cxx(), "-std=c++17", "-O1", "-w", "-shared", "-fPIC", f"-I{NATIVE}", str(tmp_path / "h.cpp"), "-o", str(tmp_path / "h.so")], capture_output=True, text=True)
@@ -208,6 +211,64 @@ def test_exported_instrument_sounds_like_training(name, tmp_path):
 
 
 # ---- learning
+
+def test_plate_crashes_only_when_hit_hard():
+    """Loud plates pass energy upward after the strike, which is what makes a gong bloom."""
+    def treble(t, velocity, **params):
+        """Level of 1.5 to 5 kHz in dB relative to everything, t seconds in."""
+        p = presets.get("gong")
+        next(n for n in p["nodes"] if n["type"] == "Plate")["params"].update(params)
+        x = render_patch(p, 1, SR, velocity=velocity).numpy()[int(t * SR):][:4096]
+        power, f = np.abs(np.fft.rfft(x * np.hanning(4096))) ** 2, np.fft.rfftfreq(4096, 1 / SR)
+        return 10 * np.log10(power[(f > 1500) & (f < 5000)].sum() / power.sum())
+
+    assert treble(0.5, 1) > treble(0.01, 1) + 10
+    assert treble(0.5, 0.3) < -40
+    assert treble(0.5, 1, cascade=0.05) < -30
+
+
+@pytest.mark.parametrize("extreme", [
+    dict(cascade=3000., climb=2.5, spill=1., hit=2.), dict(decay=60., decayHigh=30., glide=0.1, hardness=20000.), dict(low=30., bend=3., decayTilt=3.)])
+def test_plate_stays_finite_and_bounded(extreme):
+    p = solo("Plate")
+    known = {k: min(max(v, q.lo), q.hi) for k, v in extreme.items() for q in [builtin()["Plate"].params[k]]}
+    next(n for n in p["nodes"] if n["type"] == "Plate")["params"] = known
+    x = render_patch(p, 4, SR)
+    assert torch.isfinite(x).all()
+    assert x[-SR // 2:].abs().max() <= x.abs().max() < 50
+
+
+PLAY = """
+const fs = require("fs"), [wasm, values, out] = process.argv.slice(1), im = {}
+const m = new WebAssembly.Module(fs.readFileSync(wasm))
+for (const i of WebAssembly.Module.imports(m)) (im[i.module] ??= {})[i.name] = () => 0
+const x = new WebAssembly.Instance(m, im).exports, v = JSON.parse(values), y = []
+const run = n => { for (let i = 0; i < n; i++) y.push(...new Float32Array(x.memory.buffer, x.process(), 128)) }
+x._initialize(); x.start(22050)
+new Float32Array(x.memory.buffer, x.parameters(), v.length).set(v)
+x.hit(0.8, 1, 0); run(100)
+fs.writeFileSync(out, Buffer.from(new Float32Array(y).buffer))
+const count = []
+for (let i = 0; i < 20; i++) x.hit(1, 1 + i / 20, 0)
+run(1); count.push(x.ringing()); x.silence(); run(2); count.push(x.ringing(), Math.max(...y.slice(-128).map(Math.abs)))
+x.hit(1, 1, 1); x.hit(1, 1, 1); run(1); count.push(x.ringing())
+console.log(JSON.stringify(count))
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run WebAssembly")
+@pytest.mark.parametrize("name", ["gong", "conga"])
+def test_live_engine_sounds_like_training(name, tmp_path):
+    g = Graph(presets.get(name))
+    (tmp_path / "x.wasm").write_bytes(g.live())
+    r = subprocess.run(["node", "-e", PLAY, tmp_path / "x.wasm", json.dumps(g.values()[0].tolist()), tmp_path / "x.raw"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    y = np.fromfile(tmp_path / "x.raw", np.float32)
+    x = render_patch(presets.get(name), len(y) / 22050, 22050, velocity=0.8).numpy()[:len(y)]
+    assert np.abs(x).max() > 0.01
+    assert np.sqrt(((x - y[:len(x)]) ** 2).mean() / (x ** 2).mean()) < 0.01
+    assert json.loads(r.stdout) == [8, 0, 0, 1]  # eight voices at most; silence; restriking adds no voice
+
 
 def test_loss_prefers_the_target():
     t = render_patch(presets.boom(), 1)
@@ -338,6 +399,9 @@ def test_server(server, tmp_path):
     assert ask(server, "GET", "/")[0] == 200 and json.loads(ask(server, "GET", "/api/info")[1])["nodes"]["Boom"]
     status, wav = ask(server, "POST", "/api/render", json.dumps({"patch": presets.boom(), "seconds": 0.2}))
     assert status == 200 and wav[:4] == b"RIFF"
+    status, r = ask(server, "POST", "/api/live", json.dumps({"patch": presets.boom()}))
+    layout, wasm = r.split(b"\n", 1)
+    assert status == 200 and wasm[:4] == b"\0asm" and ["out.level", None] in json.loads(layout)
     status, r = ask(server, "POST", "/api/describe", json.dumps({"code": "processor X {"}))
     assert status == 400 and json.loads(r)["error"]
     assert ask(server, "POST", "/api/render", "[1]")[0] == 400

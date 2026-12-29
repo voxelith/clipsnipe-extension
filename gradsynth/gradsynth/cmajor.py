@@ -170,6 +170,64 @@ def _double(cpp):
     return re.sub(r"\bfloat\b", "double", cpp)
 
 
+def _wrap(source, params, precise=False, live=False):
+    """C++ for a patch plus the glue that sets its parameters: (text, parameter count)."""
+    cpp, _ = generate(source)
+    cpp = cpp[cpp.index("struct Synth"):]
+    # Our parameters hold still during a render, but the graph code recopies them
+    # every sample, which dominates the cost of large tables. Copy on the first frame only.
+    cpp = re.sub(r"^(\s*)(_state\.[\w.]+ = _state\._v_p\d+;)$", r"\1if (settling) \2", cpp, flags=re.M)
+    cpp = cpp.replace("int32_t initSessionID;", "int32_t initSessionID;\n    bool settling = true;", 1)
+    sets, k = [], 0
+    for name, size, kind in params:
+        if size is None:
+            value = f"p[{k}]" if kind == "float" else f"static_cast<{'int32_t' if kind == 'int' else 'bool'}> (static_cast<float> (p[{k}]) + 0.5f)"
+            sets.append(f"{{ auto v = {value}; s._setValue_{name} (s.cmajState, v, 0); }}")
+        else:
+            sets.append(f"{{ typename std::decay_t<decltype (s.cmajState._v_{name})> v; for (int i = 0; i < {size}; ++i) v[i] = p[{k} + i]; s._setValue_{name} (s.cmajState, v, 0); }}")
+        k += size or 1
+    # A patch where nothing listens to pitch or trigger has no such endpoint.
+    pitch = "{ std::decay_t<decltype (*p)> v (pitch); s._setValue_pitch (s.cmajState, v, 0); }" if "_setValue_pitch (" in cpp else ""
+    event = re.search(r"void (_sendEvent_trigger\w*) \((.*)\) noexcept", cpp)
+    hit = f"{{ V v (velocity); s.{event.group(1)} (s.cmajState, v); }}" if event else ""
+    duals = [] if live else ["namespace dual {", _dual(cpp), "}"]
+    text = "\n".join([
+        "#include <array>", "#include <cstring>", "#include <stdexcept>", "#include <string>", "#include <string_view>",
+        *([] if live else ['#include "dual.h"']), f"#define NUM_PARAMS {k}",
+        "namespace plain {", _double(cpp) if precise else cpp, "}", *duals,
+        "template <typename S, typename P> static void applyParams (S& s, const P* p, float pitch) { (void) p; (void) pitch;",
+        *sets, pitch, "}",
+        "template <typename S> static void strike (S& s, float velocity) { using V = std::decay_t<decltype (s.cmajIO.out.elements[0])>; (void) sizeof (V);",
+        hit, "}", f'#include "{"live" if live else "host"}.h"'])
+    return text, k
+
+
+def live(source, params):
+    """A patch as a WebAssembly module that plays it in real time (see native/live.h)."""
+    try:
+        import ziglang  # noqa: F401
+    except ImportError:
+        raise RuntimeError("playing in real time needs the WebAssembly compiler; run: pip install ziglang") from None
+    text, _ = _wrap(source, params, live=True)
+    key = hashlib.sha256((text + (NATIVE / "live.h").read_text()).encode()).hexdigest()[:24]
+    wasm = CACHE / "live" / f"{key}.wasm"
+    if not wasm.exists():
+        wasm.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "live.cpp", Path(tmp) / "live.wasm"
+            # There are no exceptions in the audio thread; the ones here only guard misuse of the generated API.
+            src.write_text(re.sub(r"throw std::runtime_error \(.*\);", "__builtin_trap();", text), encoding="utf-8")
+            p = _run([sys.executable, "-m", "ziglang", "c++", "-target", "wasm32-wasi", "-mexec-model=reactor", "-std=c++17", "-O3", "-msimd128",
+                      "-ffast-math", "-fno-finite-math-only", "-fno-exceptions", "-fno-rtti", "-w", "-s", f"-I{NATIVE}", src, "-o", dst,
+                      *(f"-Wl,--export={f}" for f in ("parameters", "start", "update", "hit", "silence", "process", "ringing"))])
+            if p.returncode:
+                raise RuntimeError("compiling for WebAssembly failed:\n" + p.stderr[:4000])
+            part = wasm.with_suffix(f".{os.getpid()}.{threading.get_ident()}")
+            shutil.copy(dst, part)
+            os.replace(part, wasm)
+    return wasm.read_bytes()
+
+
 class Library:
     """A compiled patch. Parameters are flattened in declaration order."""
 
@@ -189,32 +247,7 @@ class Library:
             return cls._cache[key]
 
     def _build(self, source, params, precise):
-        cpp, _ = generate(source)
-        cpp = cpp[cpp.index("struct Synth"):]
-        # Our parameters hold still during a render, but the graph code recopies them
-        # every sample, which dominates the cost of large tables. Copy on the first frame only.
-        cpp = re.sub(r"^(\s*)(_state\.[\w.]+ = _state\._v_p\d+;)$", r"\1if (settling) \2", cpp, flags=re.M)
-        cpp = cpp.replace("int32_t initSessionID;", "int32_t initSessionID;\n    bool settling = true;", 1)
-        sets, k = [], 0
-        for name, size, kind in params:
-            if size is None:
-                value = f"p[{k}]" if kind == "float" else f"static_cast<{'int32_t' if kind == 'int' else 'bool'}> (static_cast<float> (p[{k}]) + 0.5f)"
-                sets.append(f"{{ auto v = {value}; s._setValue_{name} (s.cmajState, v, 0); }}")
-            else:
-                sets.append(f"{{ typename std::decay_t<decltype (s.cmajState._v_{name})> v; for (int i = 0; i < {size}; ++i) v[i] = p[{k} + i]; s._setValue_{name} (s.cmajState, v, 0); }}")
-            k += size or 1
-        # A patch where nothing listens to pitch or trigger has no such endpoint.
-        pitch = "{ std::decay_t<decltype (*p)> v (pitch); s._setValue_pitch (s.cmajState, v, 0); }" if "_setValue_pitch (" in cpp else ""
-        event = re.search(r"void (_sendEvent_trigger\w*) \((.*)\) noexcept", cpp)
-        hit = f"{{ V v (velocity); s.{event.group(1)} (s.cmajState, v); }}" if event else ""
-        text = "\n".join([
-            "#include <array>", "#include <cstring>", "#include <stdexcept>", "#include <string>", "#include <string_view>",
-            '#include "dual.h"', f"#define NUM_PARAMS {k}",
-            "namespace plain {", _double(cpp) if precise else cpp, "}", "namespace dual {", _dual(cpp), "}",
-            "template <typename S, typename P> static void applyParams (S& s, const P* p, float pitch) { (void) p; (void) pitch;",
-            *sets, pitch, "}",
-            "template <typename S> static void strike (S& s, float velocity) { using V = std::decay_t<decltype (s.cmajIO.out.elements[0])>; (void) sizeof (V);",
-            hit, "}", '#include "host.h"'])
+        text, k = _wrap(source, params, precise)
         stamp = "".join((NATIVE / f).read_text() for f in ("dual.h", "host.h"))
         key = hashlib.sha256((text + stamp + platform.machine() + platform.node() + str(cxx()) + str(FLAGS)).encode()).hexdigest()[:24]
         lib = CACHE / "lib" / f"{key}{LIB}"

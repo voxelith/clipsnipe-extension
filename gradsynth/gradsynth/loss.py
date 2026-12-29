@@ -1,7 +1,10 @@
 """Spectral losses for one-shot sounds, returned per candidate as [B]."""
+import math
+
 import torch
 
 SCALES = (4096, 2048, 1024, 512, 256, 128)
+TEXTURE = 0.12
 
 
 def _mag(x, n):
@@ -28,6 +31,20 @@ class SpectralLoss:
             w = (w / w.sum())[None, :, None]
             eps = 1e-3 * T.max()
             self.items.append((n, T, w, eps, torch.log(T + eps), (T ** 2 * w).sum()))
+        # Cymbals, snares and rooms are partly noise. No synth can or should copy the
+        # exact speckle, so also compare smooth band levels, about a third of an octave wide.
+        self.bands = []
+        for n in (2048, 512):
+            if n > len(target):
+                continue
+            f = torch.arange(n // 2 + 1, device=target.device) * sr / n
+            centre = 50 * 2 ** (torch.arange(math.ceil(3 * math.log2(sr / 2 / 50)), device=target.device) / 3)
+            centre = centre[centre * 0.25 > sr / n]
+            if len(centre):
+                fb = (1 - (torch.log2((f[None] + 1e-3) / centre[:, None]) * 3).abs()).clamp(min=0)
+                fb = fb / fb.sum(1, keepdim=True).clamp(min=1e-6)
+                power = fb @ _mag(target[None], n) ** 2
+                self.bands.append((n, fb, 1e-6 * power.max(), torch.log(power + 1e-6 * power.max())))
         n, T, w, *_ = self.items[0]
         self.first = n
         self.octaves = w * (torch.log2(torch.tensor(sr / 2 / 80.)) + 1)
@@ -42,7 +59,10 @@ class SpectralLoss:
             S = _mag(x, n)
             convergence = (((S - T) ** 2 * w).sum((1, 2)) / power + 1e-12).sqrt()
             total = total + convergence + ((torch.log(S + eps) - logT).abs() * w).sum(1).mean(1)
-        return total / len(self.items)
+        total = total / len(self.items)
+        for n, fb, eps, logT in self.bands:
+            total = total + TEXTURE * (torch.log(fb @ _mag(x, n) ** 2 + eps) - logT).abs().mean((1, 2))
+        return total
 
     def transport(self, x):
         """How far energy has to move in frequency, frame by frame. Keeps a useful

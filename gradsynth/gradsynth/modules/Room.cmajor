@@ -38,7 +38,7 @@ processor Room
             if (countdown == 0) { updateCoefficients(); countdown = 32; }
             --countdown;
 
-            pre[pos] = in;
+            pre[pos] = in + 1.0e-18f; // keeps the tail out of slow denormal arithmetic
             let feed = pre.readLinearInterpolated (float (pos) - preDelay + 16384.0f);
             float[8] x;
             float sum;

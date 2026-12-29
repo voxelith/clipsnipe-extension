@@ -1,0 +1,161 @@
+// family: physical
+// Cymbals, gongs and tam-tams: 320 plate modes. Hard hits pour their energy upward, so the sound blooms and crashes.
+processor Plate
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float hit [[ name: "Hit", min: 0.001, max: 4, init: 0.5, log: true ]];
+    input value float hardness [[ name: "Mallet hardness", min: 80, max: 20000, init: 5000, log: true, unit: "Hz", learn: "hardness" ]];
+    input value float velLevel [[ name: "Vel > level", min: 0.5, max: 3, init: 1.5 ]];
+    input value float velHard [[ name: "Vel > hardness", min: 0, max: 2, init: 0.5 ]];
+    input value float low [[ name: "Lowest mode", min: 30, max: 1500, init: 220, log: true, unit: "Hz", phase: true ]];
+    input value float bend [[ name: "Mode crowding", min: 0.8, max: 3, init: 1.4, phase: true ]];
+    input value float decay [[ name: "Decay low", min: 0.05, max: 40, init: 9, log: true, unit: "s" ]];
+    input value float decayHigh [[ name: "Decay 10 kHz", min: 0.02, max: 20, init: 1.5, log: true, unit: "s" ]];
+    input value float decayTilt [[ name: "Decay curve", min: 0.3, max: 3, init: 1.3 ]];
+    input value float cascade [[ name: "Crash", min: 0.05, max: 3000, init: 15, log: true, unit: "/s" ]];
+    input value float spill [[ name: "Crash reach", min: 0, max: 1, init: 0.8 ]];
+    input value float climb [[ name: "Crash speed-up", min: 0, max: 2.5, init: 1 ]];
+    input value float glide [[ name: "Pitch glide", min: -0.2, max: 0.2, init: 0 ]];
+    input value float tonal [[ name: "Tonal level", min: 0.001, max: 4, init: 0.3, log: true ]];
+    input value float<16> freqs [[ name: "Tonal modes", min: 30, max: 6000, init: 250, spacing: 1.19, log: true, unit: "Hz", phase: true, learn: "partials.freq" ]];
+    input value float<16> amps [[ name: "Tonal amplitudes", min: 0.0001, max: 1, init: 0.6, spacing: 0.88, log: true, learn: "partials.amp" ]];
+    input value float<12> voice [[ name: "Radiation", min: 0.03, max: 6, init: 1, log: true ]]; // 100 Hz to 14 kHz
+    input value int casting [[ name: "Casting", min: 1, max: 99, init: 1 ]];
+    output stream float out;
+
+    // Band 0 holds the 16 tonal modes, bands 1 to 20 the plate's statistical ones.
+    let bands = 21;
+    let block = 32;
+
+    float<16>[21] re, im, coefRe, coefIm, turnRe, turnIm, shape, strikeGain, jitter, radiate;
+    float[21] energy, push, speed;
+    float velocity, impulse;
+    bool struck;
+    int countdown, cast;
+    std::random::RNG noise = std::random::RNG (processor.session + 31);
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    // Mode shapes and spacings vary from casting to casting but never change after that.
+    void pour()
+    {
+        cast = casting;
+        std::random::RNG rng = std::random::RNG (7919 * casting + 13);
+
+        for (wrap<21> b)
+            for (wrap<16> i)
+            {
+                jitter[b][i] = rng.getBipolar();
+                let a = rng.getBipolar() + rng.getBipolar() + rng.getBipolar();
+                shape[b][i] = a + (a < 0 ? -0.15f : 0.15f);
+            }
+    }
+
+    // Loss rises with frequency: a floor from the mounting, plus radiation and air.
+    void place (wrap<21> b, int i, float f)
+    {
+        let fs = float (processor.frequency);
+        let nyquist = 0.5f * fs;
+        let audible = clamp ((nyquist - f) / (0.1f * nyquist), 0.0f, 1.0f);
+        let radius = audible * exp (-6.9078f / fs * (1.0f / decay + pow (f * 0.0001f, decayTilt) / decayHigh));
+        let w = float (twoPi) / fs * f;
+        coefRe[b][i] = radius * cos (w);
+        coefIm[b][i] = radius * sin (w);
+
+        let slot = clamp (log (f * 0.01f) * 2.226f, 0.0f, 10.999f);
+        let left = int (slot);
+        radiate[b][i] = voice.at (left) + (slot - float (left)) * (voice.at (left + 1) - voice.at (left));
+    }
+
+    void tune()
+    {
+        let fc = hardness * pow (max (velocity, 0.01f), velHard);
+
+        speed[0] = 0.3f;
+
+        for (wrap<21> b)
+            for (wrap<16> i)
+            {
+                float f = freqs[i] * pitch;
+
+                if (b > 0)
+                {
+                    let x = (float (b - 1) * 16.0f + float (i) + 0.5f + 0.9f * jitter[b][i]) / 320.0f;
+                    f = pitch * (low + (17000.0f - low) * pow (max (x, 0.0001f), bend));
+                    place (b, i, f);
+                    if (i == 8) speed[b] = pow (f * 0.001f, climb);
+                }
+
+                strikeGain[b][i] = (b == 0 ? 4.0f * tonal * amps[i] : 0.25f * shape[b][i]) * exp (-f / fc);
+            }
+    }
+
+    // Moves energy between bands: what leaves one arrives in the next as noise,
+    // which is how a crashing plate behaves once its modes have scrambled.
+    void flow()
+    {
+        let dt = float (block) * float (processor.period);
+        float arriving;
+        let loudness = 1.0f / (20.0f * hit * hit); // so Crash does not depend on how Hit is set
+
+        // The plate stiffens or slackens while it is swinging widely.
+        let stretch = pitch * (1.0f + glide * min (4.0f * loudness * (energy[0] + energy[1]), 1.0f));
+        for (wrap<16> i) place (0, i, freqs[i] * stretch);
+
+        for (wrap<21> b)
+        {
+            energy[b] = sum (re[b] * re[b] + im[b] * im[b]);
+            // Wave turbulence is local: a region passes energy on once it is itself loud,
+            // so the crash arrives as a front that climbs, not all at once.
+            let rate = b == 20 ? 0.0f : cascade * loudness * 8.0f * energy[b] * speed[b];
+            let leaving = 1.0f - exp (-rate * dt);
+            push[b] = sqrt (arriving / (16.0f * float (block)) + 1.0e-14f);
+            let keep = exp (-0.5f * rate * float (processor.period));
+            turnRe[b] = coefRe[b] * keep;
+            turnIm[b] = coefIm[b] * keep;
+            arriving = energy[b] * leaving * spill;
+        }
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (cast != casting) pour();
+
+            if (struck)
+            {
+                tune();
+                struck = false;
+                impulse = hit * pow (max (velocity, 0.0001f), velLevel);
+                countdown = 0;
+            }
+
+            if (countdown == 0) { flow(); countdown = block; }
+            --countdown;
+
+            let x = in + impulse;
+            impulse = 0;
+            let n = noise.getBipolar() * 1.7320508f;
+            float total;
+
+            if (x != 0)
+                for (wrap<21> b)
+                    re[b] += strikeGain[b] * x;
+
+            for (wrap<21> b)
+            {
+                let a = re[b] + n * push[b];
+                let c = im[b];
+                re[b] = a * turnRe[b] - c * turnIm[b];
+                im[b] = a * turnIm[b] + c * turnRe[b];
+                total += sum (im[b] * radiate[b]);
+            }
+
+            out <- total * 0.1f;
+            advance();
+        }
+    }
+}

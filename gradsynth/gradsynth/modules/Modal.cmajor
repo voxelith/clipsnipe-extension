@@ -42,7 +42,7 @@ processor Modal
         {
             if (struck) strike();
 
-            let x = in + impulse;
+            let x = in + impulse + 1.0e-18f; // the last term keeps fading modes out of slow denormal arithmetic
             impulse = 0;
             float sum;
 

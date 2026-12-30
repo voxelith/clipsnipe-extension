@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from .audio import bands, detect_pitch, hardness, partials, prepare, resample
+from .audio import bands, detect_pitch, hardness, measure, partials, prepare, resample
 from .graph import Graph
 from .loss import SpectralLoss
 
@@ -124,6 +124,26 @@ class Problem:
         return out
 
 
+def _all_partials(targets, sr, table):
+    """The strongest partials of every hit, taken in turns. Soft hits
+    show the low ones that a crash buries. Levels are as heard in the hardest hit."""
+    order = sorted((t for t in targets if t.semitones == targets[0].semitones), key=lambda t: -t.velocity)
+    lists = [list(partials(t.audio, sr, table.size, table.lo, table.hi)) for t in order]
+    out = []
+    while any(lists) and len(out) < table.size:
+        for i, found in enumerate(lists):
+            while found:
+                f, a, t60 = found.pop(0)
+                if all(abs(math.log2(f / g)) > 0.008 for g, *_ in out):
+                    out.append((f, a, t60))
+                    break
+    out = np.array(out[:table.size]).reshape(-1, 3)
+    if len(order) > 1 and len(out):
+        amp, _ = measure(order[0].audio, sr, out[:, 0])
+        out[:, 1] = amp / max(1e-9, amp.max())
+    return out
+
+
 def _initialise(problem, pop, spread, gen, warm):
     """Candidate 0 is the patch as given (plus analysis); the rest are scattered around it."""
     g, sr = problem.graph, problem.sr
@@ -132,7 +152,7 @@ def _initialise(problem, pop, spread, gen, warm):
         if not g.locked(k):
             v[1:] += spread * (0.4 if v.dim() > 1 else 1.) * torch.randn(v[1:].shape, generator=gen)
     if warm:
-        # Analyse the hardest hit: it has the most partials above the noise.
+        # Pitch and bands come from the hardest hit: it has the most above the noise.
         t = max(problem.targets, key=lambda t: t.velocity)
         shift = 2 ** (-t.semitones / 12)
         found = partials(t.audio, sr, 24)
@@ -152,6 +172,8 @@ def _initialise(problem, pop, spread, gen, warm):
                 v[:] = p.from_value(f * torch.exp2(fan + 0.01 * torch.randn(pop, generator=gen)))
             elif p.learn.startswith("partials.") and len(found):
                 column = {"freq": 0, "amp": 1, "t60": 2}[p.learn[9:]]
+                table = g.spec.get(key.rsplit(".", 1)[0] + ".freqs", p)
+                found = _all_partials(problem.targets, sr, table)
                 n = min(len(found), p.size)
                 x = found[:n, column] * (shift if column == 0 else 0.5 if column == 1 else 1)
                 v[:, :n] = p.from_value(x)
@@ -201,6 +223,8 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
     phase = [k for k in keys if graph.spec[k].phase]
     tables = [k for k in phase if graph.spec[k].size]
     exact = [k for k in keys if k not in tables]
+    # Detected partials are already within a fraction of a percent. Refine those, do not search.
+    step_size = {k: 0.04 if warm and graph.spec[k].learn == "partials.freq" else 0.3 if graph.spec[k].learn == "partials.t60" else 1. for k in phase}
     measured = torch.arange(population) % 2 == 1  # which candidates probe their single frequencies too
 
     def score():  # always the same noise, so candidates are compared fairly
@@ -234,12 +258,12 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
             for k in phase:
                 if k not in tables:
                     sign[k] = sign[k] * measured
-            both = {k: torch.cat([v + reach * sign[k], v - reach * sign[k]]) if k in sign else torch.cat([v, v]) for k, v in u.items()}
+            both = {k: torch.cat([v + reach * step_size[k] * sign[k], v - reach * step_size[k] * sign[k]]) if k in sign else torch.cat([v, v]) for k, v in u.items()}
             up, down = problem.loss(both, noise, w).chunk(2)
             slope = torch.nan_to_num((up - down) / (2 * reach), 0., 0., 0.)
             for k in phase:
                 if k in tables:
-                    grads[k], lrs[k] = slope[:, None] * sign[k], 0.5 * reach
+                    grads[k], lrs[k] = slope[:, None] * sign[k], 0.5 * reach * step_size[k]
                 else:
                     grads[k] = torch.where(measured, slope * sign[k], grads[k])
                     lrs[k] = torch.where(measured, 0.5 * reach, lrs[k])

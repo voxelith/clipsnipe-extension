@@ -1,0 +1,72 @@
+// family: physical
+// Sixteen nested combs in parallel: an allpass comb inside each feedback loop bends the harmonics out of line. Metal, cymbals, bells.
+// After J. H. Ahn and R. Dudas, "Musical Applications of Nested Comb Filters for Inharmonic Resonator Effects", ICMC 2013.
+processor Comb
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float hit [[ name: "Hit", min: 0.001, max: 4, init: 0.5, log: true ]];
+    input value float<16> freqs [[ name: "Outer combs", min: 30, max: 4000, init: 181, spacing: 1.14, log: true, unit: "Hz", phase: true ]];
+    input value float<16> inner [[ name: "Inner combs", min: 30, max: 8000, init: 420, spacing: 1.16, log: true, unit: "Hz", phase: true ]];
+    input value float<16> nest [[ name: "Nesting", min: -0.95, max: 0.95, init: 0.6 ]];
+    input value float<16> amps [[ name: "Levels", min: 0.0003, max: 1, init: 0.5, log: true ]];
+    input value float decay [[ name: "Decay (T60)", min: 0.05, max: 30, init: 5, log: true, unit: "s" ]];
+    input value float damping [[ name: "Damping", min: 0, max: 0.95, init: 0.1 ]];
+    output stream float out;
+
+    float[16, 2048] outerLine, innerLine;
+    wrap<2048> pos;
+    float<16> lowpassed;
+    float impulse;
+
+    event trigger (float v) { impulse = v; }
+
+    // Four-point Lagrange interpolation: a straight line would dull the top end on every trip round.
+    float<4> weights (float t)
+    {
+        return float<4> (-t * (t - 1.0f) * (t - 2.0f) / 6.0f, (t + 1.0f) * (t - 1.0f) * (t - 2.0f) * 0.5f,
+                         -(t + 1.0f) * t * (t - 2.0f) * 0.5f, (t + 1.0f) * t * (t - 1.0f) / 6.0f);
+    }
+
+    void main()
+    {
+        loop
+        {
+            let fs = float (processor.frequency);
+            let x = in + hit * impulse + 1.0e-18f; // the last term keeps fading tails out of slow denormal arithmetic
+            impulse = 0;
+            float total;
+
+            for (wrap<16> k)
+            {
+                let outerLength = clamp (fs / (freqs[k] * pitch), 3.0f, 2040.0f);
+                let innerLength = clamp (fs / (inner[k] * pitch), 3.0f, 2040.0f);
+
+                let a = int (outerLength);
+                let at = int (pos) - a;
+                let w = weights (outerLength - float (a));
+                let delayed = w[0] * outerLine[k].at (at + 1) + w[1] * outerLine[k].at (at) + w[2] * outerLine[k].at (at - 1) + w[3] * outerLine[k].at (at - 2);
+                lowpassed[k] = (1.0f - damping) * delayed + damping * lowpassed[k];
+
+                // Every frequency circulates at full strength through an allpass; only its phase
+                // changes. So the loop stays stable whatever Nesting does.
+                let b = int (innerLength);
+                let from = int (pos) - b;
+                let u = weights (innerLength - float (b));
+                let past = u[0] * innerLine[k].at (from + 1) + u[1] * innerLine[k].at (from) + u[2] * innerLine[k].at (from - 1) + u[3] * innerLine[k].at (from - 2);
+                let v = lowpassed[k] + nest[k] * past;
+                innerLine[k].at (int (pos)) = v;
+                let bent = past - nest[k] * v;
+
+                let y = x * amps[k] + bent * exp (-6.9078f * (outerLength + innerLength) / (decay * fs));
+                outerLine[k].at (int (pos)) = y;
+                total += y;
+            }
+
+            ++pos;
+            out <- total * 0.5f;
+            advance();
+        }
+    }
+}

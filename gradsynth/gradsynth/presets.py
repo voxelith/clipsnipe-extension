@@ -62,9 +62,16 @@ def cymbal():
 
 def gong():
     """Gongs and tam-tams: heavy low plate, soft mallet, slow bloom into the shimmer."""
-    return _plate(2.8, dict(contact=6., grit=0.1), low=70., bend=1.8, hardness=500., velHard=0.8,
-                  decay=16., decayHigh=2.5, cascade=150., tonal=0.5, glide=-0.01,
-                  freqs=[round(82 * 1.22 ** k, 1) for k in range(16)])
+    return _plate(2.8, dict(contact=6., grit=0.1), low=600., bend=1.5, hardness=500., velHard=0.8,
+                  decay=16., decayHigh=2.5, cascade=150., tonal=0.5, glide=-0.01)
+
+
+def combs():
+    """Metal from sixteen nested combs in parallel: brash and ringing. Less exact than the plate."""
+    return dict(
+        nodes=[_n("stick", "Strike", 20, 20, contact=0.3, grit=0.4), _n("comb", "Comb", 290, 20), _n("noise", "NoiseBands", 20, 420, level=0.3),
+               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.5), _n("room", "Room", 830, 20, mix=0.05), _n("out", "Out", 1100, 20, level=1.)],
+        edges=[_e("stick", "comb.in"), _e("comb", "mix.a"), _e("noise", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
 
 
 def _hand_drum(level, strike, head, body, slap):
@@ -115,7 +122,7 @@ def everything():
                _e("tone", "mix.f"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
 
 
-PRESETS = {f.__name__: f for f in (taiko, conga, timbale, boom, metal, cymbal, gong, snap, braam, everything)}
+PRESETS = {f.__name__: f for f in (taiko, conga, timbale, boom, metal, cymbal, gong, combs, snap, braam, everything)}
 
 
 def get(name):

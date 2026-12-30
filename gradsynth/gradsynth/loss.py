@@ -3,8 +3,9 @@ import math
 
 import torch
 
-SCALES = (4096, 2048, 1024, 512, 256, 128)
+SCALES = (16384, 4096, 2048, 1024, 512, 256, 128)
 TEXTURE = 0.12
+PER_OCTAVE = 12
 
 
 def _mag(x, n):
@@ -17,7 +18,7 @@ class SpectralLoss:
         """target: [T]"""
         self.items = []
         for n in SCALES:
-            if n > len(target):
+            if n > len(target) or (n > 4096 and 3 * n > len(target)):
                 continue
             T = _mag(target[None], n)
             # Weight bins by their width in octaves. Linear bins would spend half the
@@ -32,20 +33,20 @@ class SpectralLoss:
             eps = 1e-3 * T.max()
             self.items.append((n, T, w, eps, torch.log(T + eps), (T ** 2 * w).sum()))
         # Cymbals, snares and rooms are partly noise. No synth can or should copy the
-        # exact speckle, so also compare smooth band levels, about a third of an octave wide.
+        # exact speckle, so also compare smooth band levels, a semitone apart.
         self.bands = []
-        for n in (2048, 512):
+        for n in (8192, 2048, 512):
             if n > len(target):
                 continue
             f = torch.arange(n // 2 + 1, device=target.device) * sr / n
-            centre = 50 * 2 ** (torch.arange(math.ceil(3 * math.log2(sr / 2 / 50)), device=target.device) / 3)
-            centre = centre[centre * 0.25 > sr / n]
+            centre = 50 * 2 ** (torch.arange(math.ceil(PER_OCTAVE * math.log2(sr / 2 / 50)), device=target.device) / PER_OCTAVE)
+            centre = centre[centre * 0.75 / PER_OCTAVE > sr / n]
             if len(centre):
-                fb = (1 - (torch.log2((f[None] + 1e-3) / centre[:, None]) * 3).abs()).clamp(min=0)
+                fb = (1 - (torch.log2((f[None] + 1e-3) / centre[:, None]) * PER_OCTAVE).abs()).clamp(min=0)
                 fb = fb / fb.sum(1, keepdim=True).clamp(min=1e-6)
                 power = fb @ _mag(target[None], n) ** 2
                 self.bands.append((n, fb, 1e-6 * power.max(), torch.log(power + 1e-6 * power.max())))
-        n, T, w, *_ = self.items[0]
+        n, T, w, *_ = next(i for i in self.items if i[0] <= 4096)
         self.first = n
         self.octaves = w * (torch.log2(torch.tensor(sr / 2 / 80.)) + 1)
         self.cdf = T.cumsum(1) / T.sum(1, keepdim=True)

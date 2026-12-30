@@ -1,6 +1,8 @@
 """WAV I/O and the target analysis used to warm-start a fit."""
 import wave
 
+import math
+
 import numpy as np
 import torch
 
@@ -106,14 +108,14 @@ def _slope_t60(level_db, dt):
     return float(np.clip(-60 / slope if slope < -1e-3 else 20., 0.02, 20.))
 
 
-def partials(x, sr, count):
+def partials(x, sr, count, lo=25., hi=1e9):
     """The strongest partials as (Hz, starting amplitude 0..1, T60), strongest first."""
-    n = 1 << max(12, (min(len(x), 2 * sr) - 1).bit_length())
+    n = 1 << max(12, (min(len(x), 3 * sr) - 1).bit_length())
     # Skip the first few ms so the broadband strike does not hide the ringing modes.
     y = x[min(int(0.008 * sr), len(x) // 4):][:n]
     m = torch.fft.rfft(y * torch.hann_window(2 * len(y))[len(y):], n).abs()
     f = torch.arange(len(m)) * sr / n
-    m[f < 25] = 0
+    m[(f < lo) | (f > hi)] = 0
     peaks = []
     left = m.clone()
     for _ in range(count):
@@ -133,17 +135,35 @@ def partials(x, sr, count):
                 j += step
     if not peaks:
         return np.zeros((0, 3))
+    freqs = [hz for hz, _ in peaks]
+    amp, t60 = measure(x, sr, freqs)
+    return np.stack([freqs, amp / max(1e-9, amp.max()), t60], 1)
+
+
+def measure(x, sr, freqs):
+    """Starting amplitude and T60 of partials at known frequencies."""
     size = 2048
     if len(x) < 2 * size:
         x = torch.nn.functional.pad(x, (0, 2 * size - len(x)))
     S = torch.stft(x, size, 256, window=torch.hann_window(size), return_complex=True).abs().numpy()
-    out = []
-    for hz, _ in peaks:
-        curve = 20 * np.log10(S[min(round(hz * size / sr), size // 2)] + 1e-7)
-        out.append((hz, 10 ** (curve.max() / 20) * 4 / size, _slope_t60(curve, 256 / sr)))
-    out = np.array(out)
-    out[:, 1] /= max(1e-9, out[:, 1].max())
-    return out
+    curves = [20 * np.log10(S[min(round(hz * size / sr), size // 2)] + 1e-7) for hz in freqs]
+    amp = np.array([10 ** (c.max() / 20) * 4 / size for c in curves])
+    t60 = np.array([_slope_t60(c, 256 / sr) for c in curves])
+    # That blurs partials closer than 40 Hz together, and gongs have many. Where one rings
+    # long enough, compare two long windows instead, which separate neighbours 2 Hz apart.
+    n = int(1.2 * sr)
+    if len(x) >= 2 * n:
+        w = torch.hann_window(n)
+        early, late = (torch.fft.rfft(y * w, 4 * n).abs().numpy() for y in (x[:n], x[n:2 * n]))
+        for i, hz in enumerate(freqs):
+            k, r = round(hz * 4 * n / sr), 5
+            e, l = (float(m[max(0, k - r):k + r + 1].max()) for m in (early, late))
+            fall = 20 * math.log10((e + 1e-9) / (l + 1e-9))
+            t = min(60 * 1.2 / fall, 30.) if fall > 1e-3 else 30.
+            if t > 0.8:
+                t60[i] = t
+                amp[i] = 2 * e / float((w * torch.exp(-6.9078 / (t * sr) * torch.arange(n))).sum())
+    return amp, t60
 
 
 def bands(x, sr, count=10):

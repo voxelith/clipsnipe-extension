@@ -223,7 +223,8 @@ def test_plate_crashes_only_when_hit_hard():
         return 10 * np.log10(power[(f > 1500) & (f < 5000)].sum() / power.sum())
 
     assert treble(0.5, 1) > treble(0.01, 1) + 10
-    assert treble(0.5, 0.3) < -40
+    assert treble(0.5, 0.55) > treble(0.01, 0.55) + 10
+    assert treble(0.5, 0.25) < -40
     assert treble(0.5, 1, cascade=0.05) < -30
 
 
@@ -290,6 +291,16 @@ def test_analysis():
     assert len(partials(silence, SR, 4)) == 0 and np.isfinite(bands(silence, SR)[0]).all()
 
 
+def test_close_partials_are_told_apart():
+    """Gongs have loud and quiet partials side by side; a short window would blur their levels."""
+    t = torch.arange(3 * SR) / SR
+    want = [(140., 0.1, 9.), (152., 1., 4.), (300., 0.5, 6.), (316., 0.05, 12.)]
+    x = sum(a * torch.sin(2 * np.pi * f * t) * torch.exp(-6.9078 * t / d) for f, a, d in want)
+    found = sorted(partials(x, SR, 4).tolist())
+    for (f, a, d), (f2, a2, d2) in zip(want, found):
+        assert abs(f2 / f - 1) < 0.005 and abs(a2 / a - 1) < 0.2 and abs(d2 / d - 1) < 0.2
+
+
 def test_fit_recovers_a_drum():
     true = solo("Boom", freq=61., sweep=1.4, sweepTime=0.05, decay=0.6)
     r = list(fit(solo("Boom"), render_patch(true, 0.8), steps=120, population=8, max_seconds=0.8, device="cpu"))[-1]
@@ -301,8 +312,9 @@ def test_fit_recovers_a_drum():
 def test_velocity_layers_are_learned_together():
     true = solo("Boom", freq=80., velSweep=1., sweep=2., decay=0.4)
     targets = [Target(render_patch(true, 0.5, velocity=v), v) for v in (1., 0.4)]
-    first, *_, last = fit(solo("Boom", velSweep=0.1), targets, steps=60, population=4, max_seconds=0.5, device="cpu")
+    first, *_, last = fit(solo("Boom", velSweep=0.1), targets, steps=120, population=4, max_seconds=0.5, device="cpu")
     assert len(last.audio) == 2 and last.loss < 0.6 * first.loss
+    assert next(n for n in last.patch["nodes"] if n["type"] == "Boom")["params"]["velSweep"] > 0.7  # truly 1, from 0.1
     a, b = (x.abs().max() for x in last.audio)
     assert b < 0.8 * a
 

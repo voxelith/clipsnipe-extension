@@ -58,7 +58,7 @@ patch's own pitch.
 | Family | Modules |
 |---|---|
 | Exciter | `Strike` (mallet or stick contact) |
-| Physical | `Membrane` (drum head), `Plate` (cymbals, gongs), `Modal` (24 free resonances), `String` |
+| Physical | `Membrane` (drum head), `Plate` (cymbals, gongs), `Comb` (sixteen nested combs in parallel), `Modal` (24 free resonances), `String` |
 | Subtractive | `Boom` (falling sub), `NoiseBands`, `Osc`, `Noise`, `Filter` |
 | FM | `Metal` (bells, clangs), `FMOp` |
 | Additive | `Additive` (16 harmonics) |
@@ -71,12 +71,23 @@ editor. The `{}` button on a node shows its code and can turn it into a custom c
 
 ### Cymbals and gongs
 
-`Plate` is modal: 16 tonal modes with learned pitches, plus 320 that fill the spectrum
-up to 17 kHz as densely as a real plate does. What makes a crash is that a plate hit
-hard stops being linear, and energy climbs from low modes to high ones for a few tenths
-of a second after the strike. A full simulation of that is chaotic, so gradients through
-it are useless. `Plate` instead tracks the energy in 20 bands and passes it upward at a
-rate that grows with loudness. Soft hits just ring; hard ones bloom.
+`Plate` is modal: 48 partials with learned pitches, levels and decays, plus 288 crowded
+modes above them, up to 17 kHz. What makes a crash is that a plate hit hard stops being
+linear, and energy climbs from low modes to high ones for a few tenths of a second after
+the strike. A full simulation of that is chaotic, so gradients through it are useless.
+`Plate` instead tracks the energy in bands and passes it upward at a rate that grows with
+loudness. Soft hits just ring; hard ones bloom. **Crash** sets how much and **Crash ease**
+how hard you must hit to get it.
+
+Give the learner soft and hard hits together if you can. Soft ones show the low partials
+that a crash buries.
+
+`Comb` puts an allpass comb inside the feedback loop of another comb, sixteen times in
+parallel, so the usual harmonic series is bent out of line. The idea is from Ahn and Dudas,
+"Musical Applications of Nested Comb Filters for Inharmonic Resonator Effects" (ICMC 2013);
+the code here was written from summaries of the paper, not the text. It matched a crash
+cymbal less closely than `Plate` (9.8 against 7.6 dB, below), but has a character of its own.
+Try the `combs` preset.
 
 ### Custom Cmajor code
 
@@ -124,34 +135,41 @@ those plugin settings too, giving you pairs of plugin and synth settings.
 ## Measurements
 
 Default settings, 1.5 s, one seed. Distance starts at the best untrained candidate;
-0 is identical, and lower is better. These took 14 to 160 s each on 4 CPU cores.
+0 is identical, and lower is better. These took 11 to 213 s each on 4 CPU cores.
 
 | Recording | Preset | Start | Learned |
 |---|---|---|---|
-| Woodblock | snap | 1.10 | 0.55 |
-| Taiko | taiko | 1.06 | 0.60 |
-| Tom | taiko | 1.10 | 0.68 |
-| Tubular bell | metal | 1.05 | 0.77 |
-| Timpani | taiko | 1.44 | 0.90 |
-| Kick | boom | 1.93 | 0.98 |
-| Orchestra hit | everything | 1.95 | 0.99 |
-| Acoustic snare | snap | 1.56 | 1.01 |
-| Electronic snare | snap | 2.40 | 1.66 |
-| Reverse cymbal | cymbal | 2.85 | 2.10 |
+| Woodblock | snap | 1.16 | 0.50 |
+| Taiko | taiko | 1.28 | 0.61 |
+| Tom | taiko | 1.22 | 0.77 |
+| Tubular bell | metal | 1.14 | 0.74 |
+| Timpani | taiko | 1.65 | 1.08 |
+| Kick | boom | 2.07 | 1.06 |
+| Orchestra hit | everything | 2.23 | 1.21 |
+| Acoustic snare | snap | 1.63 | 1.05 |
+| Electronic snare | snap | 2.51 | 1.73 |
+| Reverse cymbal | cymbal | 3.17 | 2.24 |
 
 The last two are poor matches. The presets are built around a strike and decay, so
 a swell needs a different patch.
 
 The cymbal, gong, conga and timbale presets come with settings learned from recordings,
-the first three from several strengths of hit at once. Average error over eight frequency
-bands from the strike onwards, each hit matched for peak level:
+the first three from several strengths of hit at once. For cymbals and gongs the error is
+the average over semitone-wide bands from 60 Hz to 16 kHz at three moments, down to 50 dB
+below the loudest band. The learner does not see this measure.
 
-| Preset | Hard hit | Softer hits |
+| Preset | Hard hit | Softer hits | Previous version |
+|---|---|---|---|
+| Cymbal | 7.1 dB | 5.9 dB | 9.0 and 8.0 dB |
+| Gong | 6.5 dB | 6.3 and 4.9 dB | 11.2, 14.9 and 14.6 dB |
+
+Share of the gong's energy between 1.5 and 10 kHz, at the strike and half a second later:
+
+| | Real | Model |
 |---|---|---|
-| Cymbal | 4.2 dB | 4.9 dB |
-| Gong | 6.5 dB | 6.5 and 7.1 dB |
-| Conga | 3.2 dB | 2.9 and 2.7 dB |
-| Timbale | 2.8 dB | one strength only |
+| Hard | -23, then -8 dB | -27, then -7 dB |
+| Medium | -57, then -28 dB | -55, then -29 dB |
+| Soft | -68, then -68 dB | -71, then -66 dB |
 
 Measured on an earlier version:
 
@@ -163,7 +181,8 @@ Measured on an earlier version:
 ## Limits
 
 - Mono. Real-time playing happens in the browser; to play in a DAW, export.
-- `Plate` has about ten times as many modes as `Membrane`, so cymbals and gongs learn slowly.
+- `Plate` has about ten times as many modes as `Membrane`, so cymbals and gongs learn slowly:
+  the gong preset, three hits of 3 s, took about 13 minutes on 4 CPU cores.
 - An export is `.cmajor` source. Open it with the Cmajor plugin or tools, which can
   also build a VST3, AU or CLAP. Tables and modulation depths are fixed in the export.
 - The patch's structure is yours to choose; only its parameters are learned.

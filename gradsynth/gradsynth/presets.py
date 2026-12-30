@@ -48,30 +48,22 @@ def metal():
         edges=[_e("modes", "mix.a"), _e("ping", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
 
 
-def _plate(level, stick, **plate):
+def _waveguide(level, comb, **guide):
     return dict(
-        nodes=[_n("stick", "Strike", 20, 20, **stick), _n("plate", "Plate", 290, 20, **plate),
-               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.02), _n("room", "Room", 830, 20, mix=0.05), _n("out", "Out", 1100, 20, level=level)],
-        edges=[_e("plate", "mix.a"), _e("stick", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
+        nodes=[_n("guide", "Waveguide", 20, 20, lock=("drift", "delayDrift", "rate"), **guide), _n("comb", "Comb", 290, 20, **comb), _n("room", "Room", 560, 20, lock=("predelay",), mix=0.05), _n("out", "Out", 830, 20, level=level)],
+        edges=[_e("guide", "comb.in"), _e("comb", "room.in"), _e("room", "out.in")])
 
 
 def cymbal():
-    """Suspended, crash and ride cymbals: a dense plate that crashes harder the harder it is hit."""
-    return _plate(2.5, dict(contact=0.3, grit=0.4), cascade=20., tonal=0.1)
+    """Suspended, crash and ride cymbals: one dispersive loop that crashes harder the harder it is hit."""
+    return _waveguide(7., dict(freq=320., spread=6., ring=0.15, mix=0.3), hardness=1110., velHard=1.48, velLevel=0.82, hit=1.5, bloom=80.,
+                      size=58., drift=2.7, rate=2.5, decayHigh=7.3, body=250., top=13000.)
 
 
 def gong():
-    """Gongs and tam-tams: heavy low plate, soft mallet, slow bloom into the shimmer."""
-    return _plate(2.8, dict(contact=6., grit=0.1), low=600., bend=1.5, hardness=500., velHard=0.8,
-                  decay=16., decayHigh=2.5, cascade=150., tonal=0.5, glide=-0.01)
-
-
-def combs():
-    """Metal from sixteen nested combs in parallel: brash and ringing. Less exact than the plate."""
-    return dict(
-        nodes=[_n("stick", "Strike", 20, 20, contact=0.3, grit=0.4), _n("comb", "Comb", 290, 20), _n("noise", "NoiseBands", 20, 420, level=0.3),
-               _n("mix", "Mixer", 560, 20, gainA=1., gainB=0.5), _n("room", "Room", 830, 20, mix=0.05), _n("out", "Out", 1100, 20, level=1.)],
-        edges=[_e("stick", "comb.in"), _e("comb", "mix.a"), _e("noise", "mix.b"), _e("mix", "room.in"), _e("room", "out.in")])
+    """Gongs and tam-tams: a soft mallet, low tones, and a slow smooth bloom into the shimmer."""
+    return _waveguide(2., dict(freq=110., spread=4., ring=1.5, mix=0.3), hardness=245., velHard=1., velLevel=1.1, hit=2.1, bloom=41.,
+                      size=22.5, drift=2.4, rate=4., decay=16., decayHigh=4.1, body=60., top=9000.)
 
 
 def _hand_drum(level, strike, head, body, slap):
@@ -122,7 +114,7 @@ def everything():
                _e("tone", "mix.f"), _e("mix", "drive.in"), _e("drive", "room.in"), _e("room", "out.in")])
 
 
-PRESETS = {f.__name__: f for f in (taiko, conga, timbale, boom, metal, cymbal, gong, combs, snap, braam, everything)}
+PRESETS = {f.__name__: f for f in (taiko, conga, timbale, boom, metal, cymbal, gong, snap, braam, everything)}
 
 
 def get(name):

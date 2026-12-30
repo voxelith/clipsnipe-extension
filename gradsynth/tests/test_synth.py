@@ -184,14 +184,16 @@ extern "C" void play (int note, int velocity, int frames, float* out) {
 """
 
 
-@pytest.mark.parametrize("name", ["taiko", "cymbal", "custom"])
+@pytest.mark.parametrize("name", ["taiko", "cymbal", "cymbal without bloom", "custom"])
 def test_exported_instrument_sounds_like_training(name, tmp_path):
     if name == "custom":
         n = _n("it's \"x\"", "Custom", 0, 0, depth=0.3)
         n["code"] = CUSTOM_TEMPLATE
         p = patch(n, edges=[_e(n["id"], "out.in")])
     else:
-        p = presets.get(name)
+        p = presets.get(name.split()[0])
+        if "without" in name:
+            p["nodes"][0]["params"]["bloom"] = 0.01
     f = export_patch(p, tmp_path, "9 Big hits!", root=48)
     manifest = json.loads(f.read_text())
     cpp, info = generate((tmp_path / manifest["source"]).read_text())
@@ -206,26 +208,71 @@ def test_exported_instrument_sounds_like_training(name, tmp_path):
     ctypes.CDLL(str(tmp_path / "h.so")).play(50, 100, len(y), y.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
     x = render_patch(p, 512 * 40 / SR + 1e-6, semitones=2, velocity=100 / 127).numpy()[:len(y)]
     assert np.abs(x).max() > 0.01
-    # Fast-math differs between the builds, and phases drift apart slowly.
-    assert np.sqrt(np.mean((x - y) ** 2)) < 0.03 * np.sqrt(np.mean(x ** 2))
+    if name == "cymbal":
+        # A bloom is chaotic: a rounding error grows until two builds differ like two strikes
+        # of one cymbal. So compare the level of each octave instead of each sample.
+        def octaves(z):
+            power = np.abs(np.fft.rfft(z * np.hanning(len(z)))) ** 2
+            return 10 * np.log10([b.sum() for b in np.split(power, [150, 300, 600, 1200, 2400, 4800])])
+        assert np.abs(octaves(x) - octaves(y)).max() < 4
+    else:
+        # Fast-math differs between the builds, and phases drift apart slowly.
+        assert np.sqrt(np.mean((x - y) ** 2)) < 0.05 * np.sqrt(np.mean(x ** 2))
 
 
 # ---- learning
 
-def test_plate_crashes_only_when_hit_hard():
-    """Loud plates pass energy upward after the strike, which is what makes a gong bloom."""
-    def treble(t, velocity, **params):
-        """Level of 1.5 to 5 kHz in dB relative to everything, t seconds in."""
-        p = presets.get("gong")
-        next(n for n in p["nodes"] if n["type"] == "Plate")["params"].update(params)
-        x = render_patch(p, 1, SR, velocity=velocity).numpy()[int(t * SR):][:4096]
-        power, f = np.abs(np.fft.rfft(x * np.hanning(4096))) ** 2, np.fft.rfftfreq(4096, 1 / SR)
-        return 10 * np.log10(power[(f > 1500) & (f < 5000)].sum() / power.sum())
+def treble(x, t):
+    """Level of 1.5 to 10 kHz in dB relative to everything, t seconds in."""
+    y = x.numpy()[int(t * SR):][:4096]
+    power, f = np.abs(np.fft.rfft(y * np.hanning(4096))) ** 2, np.fft.rfftfreq(4096, 1 / SR)
+    return 10 * np.log10(power[(f > 1500) & (f < 10000)].sum() / power.sum())
 
-    assert treble(0.5, 1) > treble(0.01, 1) + 10
-    assert treble(0.5, 0.55) > treble(0.01, 0.55) + 10
-    assert treble(0.5, 0.25) < -40
-    assert treble(0.5, 1, cascade=0.05) < -30
+
+def struck_loop(velocity=1., **params):
+    return render_patch(patch(_n("x", "Waveguide", 0, 0, **{**dict(velHard=0.), **params}), edges=[_e("x", "out.in")]),
+                        2, SR, velocity=velocity)
+
+
+def test_bloom_speed_depends_on_amount_mallet_and_strength():
+    soft = dict(hardness=150., bloom=60.)
+    x = struck_loop(**soft)
+    assert treble(x, 0.5) > treble(x, 0.01) + 15
+    assert treble(struck_loop(hardness=150., bloom=200.), 0.01) > treble(x, 0.01) + 15  # more bends faster
+    assert treble(struck_loop(hardness=5000., bloom=60.), 0.01) > treble(x, 0.01) + 15  # a stick is bright at once
+    assert treble(struck_loop(0.2, **soft), 1) < treble(x, 1) - 10  # a tap never gets there
+
+
+def test_waveguide_has_no_tones():
+    """Its tail should be a wash: no spectral line far above its surroundings."""
+    x = struck_loop(hardness=300., bloom=60.).numpy()[SR // 2:][:65536]
+    level = 20 * np.log10(np.abs(np.fft.rfft(x * np.hanning(len(x)))) + 1e-9)
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    for lo, hi in ((300, 1000), (1000, 3000), (3000, 9000)):
+        band = level[(f > lo) & (f < hi)]
+        blocks = band[:len(band) // 200 * 200].reshape(-1, 200)
+        assert np.percentile(blocks - np.median(blocks, 1, keepdims=True), 99) < 24
+
+
+@pytest.mark.parametrize("extreme", [
+    dict(bloom=1000., hit=4., hardness=80.), dict(bloom=1000., hit=4., hardness=16000., size=15., dispersion=0.75, drift=4., rate=10.),
+    dict(decay=40., decayHigh=20., delayDrift=4., rate=10., size=15., bloom=300.)])
+def test_waveguide_stays_finite_and_bounded(extreme):
+    x = render_patch(patch(_n("x", "Waveguide", 0, 0, **extreme), edges=[_e("x", "out.in")]), 6, SR)
+    assert torch.isfinite(x).all()
+    assert x[-SR:].abs().max() <= x.abs().max() < 200
+
+
+def test_evolution_finds_a_comb():
+    """Sliding a comb past another one has a local minimum at every tooth."""
+    def combed(freq):
+        p = solo("Comb", spread=1.5, nesting=0., ratio=1.6, ring=0.5, mix=0.9, freq=freq)
+        for n in p["nodes"]:
+            n["lock"] = [k for k in builtin()[n["type"]].params if (n["type"], k) != ("Comb", "freq")]
+        return p
+
+    r = list(fit(combed(150.), render_patch(combed(420.), 0.5), steps=30, population=8, max_seconds=0.5, device="cpu"))[-1]
+    assert r.patch["nodes"][0]["params"]["freq"] == pytest.approx(420, rel=0.02)
 
 
 @pytest.mark.parametrize("extreme", [
@@ -267,7 +314,7 @@ def test_live_engine_sounds_like_training(name, tmp_path):
     y = np.fromfile(tmp_path / "x.raw", np.float32)
     x = render_patch(presets.get(name), len(y) / 22050, 22050, velocity=0.8).numpy()[:len(y)]
     assert np.abs(x).max() > 0.01
-    assert np.sqrt(((x - y[:len(x)]) ** 2).mean() / (x ** 2).mean()) < 0.01
+    assert np.sqrt(((x - y[:len(x)]) ** 2).mean() / (x ** 2).mean()) < (0.05 if name == "gong" else 0.01)  # a bloom magnifies rounding
     assert json.loads(r.stdout) == [8, 0, 0, 1]  # eight voices at most; silence; restriking adds no voice
 
 

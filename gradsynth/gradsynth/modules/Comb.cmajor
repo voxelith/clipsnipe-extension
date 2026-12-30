@@ -1,26 +1,38 @@
-// family: physical
-// Sixteen nested combs in parallel: an allpass comb inside each feedback loop bends the harmonics out of line. Metal, cymbals, bells.
-// After J. H. Ahn and R. Dudas, "Musical Applications of Nested Comb Filters for Inharmonic Resonator Effects", ICMC 2013.
+// family: effect
+// Twelve combs in parallel that colour whatever passes through. Nesting hides an allpass comb inside each, bending its harmonics out of line.
 processor Comb
 {
-    input event float trigger;
+    // Nesting after J. H. Ahn and R. Dudas, "Musical Applications of Nested Comb Filters for Inharmonic Resonator Effects", ICMC 2013.
     input stream float in;
     input value float pitch;
-    input value float hit [[ name: "Hit", min: 0.001, max: 4, init: 0.5, log: true ]];
-    input value float<16> freqs [[ name: "Outer combs", min: 30, max: 4000, init: 181, spacing: 1.14, log: true, unit: "Hz", phase: true ]];
-    input value float<16> inner [[ name: "Inner combs", min: 30, max: 8000, init: 420, spacing: 1.16, log: true, unit: "Hz", phase: true ]];
-    input value float<16> nest [[ name: "Nesting", min: -0.95, max: 0.95, init: 0.6 ]];
-    input value float<16> amps [[ name: "Levels", min: 0.0003, max: 1, init: 0.5, log: true ]];
-    input value float decay [[ name: "Decay (T60)", min: 0.05, max: 30, init: 5, log: true, unit: "s" ]];
-    input value float damping [[ name: "Damping", min: 0, max: 0.95, init: 0.1 ]];
+    input value float freq [[ name: "Lowest comb", min: 80, max: 3000, init: 220, log: true, unit: "Hz", phase: true, learn: "evolution" ]];
+    input value float spread [[ name: "Spread", min: 1.5, max: 16, init: 5, log: true, phase: true ]];
+    input value float nesting [[ name: "Nesting", min: 0, max: 0.95, init: 0.5 ]];
+    input value float ratio [[ name: "Inner ratio", min: 0.3, max: 5, init: 1.6, log: true, phase: true ]];
+    input value float ring [[ name: "Ring", min: 0.005, max: 10, init: 0.3, log: true, unit: "s" ]];
+    input value float damping [[ name: "Damping", min: 0, max: 0.95, init: 0.2 ]];
+    input value float mix [[ name: "Mix", min: 0, max: 0.9, init: 0.4 ]];
     output stream float out;
 
-    float[16, 2048] outerLine, innerLine;
-    wrap<2048> pos;
-    float<16> lowpassed;
-    float impulse;
+    // Uneven steps from the lowest comb to the highest, so no two line up.
+    let steps = float<12> (0.0f, 0.071f, 0.187f, 0.262f, 0.355f, 0.431f, 0.548f, 0.617f, 0.724f, 0.803f, 0.918f, 1.0f);
 
-    event trigger (float v) { impulse = v; }
+    float[12, 2048] outerLine, innerLine;
+    wrap<2048> pos;
+    float<12> lowpassed, outerLength, innerLength, gain;
+    int countdown;
+
+    void update()
+    {
+        let fs = float (processor.frequency);
+        for (wrap<12> k)
+        {
+            let f = freq * pitch * pow (spread, steps[k]);
+            outerLength[k] = clamp (fs / f, 3.0f, 2040.0f);
+            innerLength[k] = clamp (fs / (f * ratio * (1.0f + 0.13f * steps[11 - int (k)])), 3.0f, 2040.0f);
+            gain[k] = exp (-6.9078f * (outerLength[k] + nesting * innerLength[k]) / (ring * fs));
+        }
+    }
 
     // Four-point Lagrange interpolation: a straight line would dull the top end on every trip round.
     float<4> weights (float t)
@@ -33,39 +45,37 @@ processor Comb
     {
         loop
         {
-            let fs = float (processor.frequency);
-            let x = in + hit * impulse + 1.0e-18f; // the last term keeps fading tails out of slow denormal arithmetic
-            impulse = 0;
+            if (countdown == 0) { update(); countdown = 32; }
+            --countdown;
+            let x = in + 1.0e-18f;
             float total;
 
-            for (wrap<16> k)
+            for (wrap<12> k)
             {
-                let outerLength = clamp (fs / (freqs[k] * pitch), 3.0f, 2040.0f);
-                let innerLength = clamp (fs / (inner[k] * pitch), 3.0f, 2040.0f);
-
-                let a = int (outerLength);
+                let a = int (outerLength[k]);
                 let at = int (pos) - a;
-                let w = weights (outerLength - float (a));
+                let w = weights (outerLength[k] - float (a));
                 let delayed = w[0] * outerLine[k].at (at + 1) + w[1] * outerLine[k].at (at) + w[2] * outerLine[k].at (at - 1) + w[3] * outerLine[k].at (at - 2);
                 lowpassed[k] = (1.0f - damping) * delayed + damping * lowpassed[k];
 
-                // Every frequency circulates at full strength through an allpass; only its phase
-                // changes. So the loop stays stable whatever Nesting does.
-                let b = int (innerLength);
+                // An allpass changes only phase, so the loop stays stable whatever Nesting does. With none the
+                // allpass is transparent and the comb is a plain one.
+                let b = int (innerLength[k]);
                 let from = int (pos) - b;
-                let u = weights (innerLength - float (b));
+                let u = weights (innerLength[k] - float (b));
                 let past = u[0] * innerLine[k].at (from + 1) + u[1] * innerLine[k].at (from) + u[2] * innerLine[k].at (from - 1) + u[3] * innerLine[k].at (from - 2);
-                let v = lowpassed[k] + nest[k] * past;
+                let v = lowpassed[k] - (1.0f - nesting) * past;
                 innerLine[k].at (int (pos)) = v;
-                let bent = past - nest[k] * v;
+                let bent = past + (1.0f - nesting) * v;
 
-                let y = x * amps[k] + bent * exp (-6.9078f * (outerLength + innerLength) / (decay * fs));
+                let y = x + bent * gain[k];
                 outerLine[k].at (int (pos)) = y;
-                total += y;
+                total += (int (k) & 1) == 0 ? y : -y;
             }
 
             ++pos;
-            out <- total * 0.5f;
+            // Alternating signs cancel the direct sound, leaving the resonances.
+            out <- (1.0f - mix) * in + mix * 0.35f * total;
             advance();
         }
     }

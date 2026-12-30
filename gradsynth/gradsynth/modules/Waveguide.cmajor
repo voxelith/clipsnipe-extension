@@ -1,0 +1,166 @@
+// family: physical
+// Cymbals and gongs from one loop: drifting allpasses smear every hit into a wash, and the wave bends its own phase, so it blooms.
+processor Waveguide
+{
+    input event float trigger;
+    input stream float in;
+    input value float pitch;
+    input value float hit [[ name: "Hit", min: 0.01, max: 4, init: 1, log: true, learn: "bloom" ]];
+    input value float hardness [[ name: "Mallet hardness", min: 80, max: 16000, init: 3000, log: true, unit: "Hz", learn: "bloom" ]];
+    input value float velLevel [[ name: "Vel > level", min: 0.5, max: 3, init: 1.3, learn: "bloom" ]];
+    input value float velHard [[ name: "Vel > hardness", min: 0, max: 2, init: 0.5, learn: "bloom" ]];
+    input value float bloom [[ name: "Bloom", min: 0.01, max: 1000, init: 40, log: true, learn: "bloom" ]];
+    input value float size [[ name: "Size", min: 15, max: 400, init: 30, log: true, unit: "ms", phase: true, learn: "bloom" ]];
+    input value float dispersion [[ name: "Dispersion", min: 0, max: 0.75, init: 0.6, phase: true ]];
+    input value float drift [[ name: "Drift", min: 0, max: 4, init: 2, phase: true ]];
+    input value float delayDrift [[ name: "Delay drift", min: 0, max: 4, init: 0, unit: "ms", phase: true ]];
+    input value float rate [[ name: "Drift rate", min: 0.1, max: 10, init: 6, log: true, unit: "Hz", phase: true ]];
+    input value float decay [[ name: "Decay low", min: 0.1, max: 40, init: 8, log: true, unit: "s" ]];
+    input value float decayHigh [[ name: "Decay high", min: 0.02, max: 20, init: 4, log: true, unit: "s" ]];
+    input value float body [[ name: "Low cut", min: 20, max: 3000, init: 150, log: true, unit: "Hz" ]];
+    input value float top [[ name: "High cut", min: 1000, max: 20000, init: 12000, log: true, unit: "Hz" ]];
+    input value int casting [[ name: "Casting", min: 1, max: 99, init: 1 ]];
+    output stream float out;
+
+    float[24, 4096] line;
+    float[1024] hold;
+    wrap<4096> pos;
+    wrap<1024> tick;
+    float[24] share, bent;
+    int[24] length;
+    // One slow random wander for each allpass, and the last for the delay.
+    float[25] aim, wander, smooth;
+    std::random::RNG noise = std::random::RNG (processor.session + 47);
+    float wave, velocity, strike, softCoef, slow, steep, delay;
+    float<4> soft;
+    float lossLow, lossHigh, lossPole, damped, restCoef, rest, cut, low1, low2, topCut, high1, high2;
+    int countdown, renew, cast;
+    bool struck;
+
+    event trigger (float v) { velocity = v; struck = true; }
+
+    // Lengths are spread over a wide range, so no echo repeats and no pitch stands out.
+    void pour()
+    {
+        cast = casting;
+        std::random::RNG rng = std::random::RNG (7919 * casting + 13);
+        float total;
+        for (wrap<24> k) { share[k] = exp (2.5f * rng.getUnipolar()); total += share[k]; }
+        for (wrap<24> k) share[k] /= total;
+    }
+
+    void update()
+    {
+        let fs = float (processor.frequency);
+        delay = delayDrift * 0.001f * fs;
+        float total = delay + 2.1f;
+        for (wrap<24> k)
+        {
+            length[k] = clamp (int (share[k] * size * 0.001f / pitch * fs + 0.5f), 1, 4095);
+            total += float (length[k]);
+        }
+        // One trip round the loop takes `total` samples on average.
+        lossLow = exp (-6.9078f * total / (decay * fs));
+        lossHigh = min (lossLow, exp (-6.9078f * total / (decayHigh * fs)));
+        lossPole = exp (-float (twoPi) * 4000.0f / fs);
+        restCoef = 1.0f - exp (-float (twoPi) * 15.0f / fs);
+        cut = 1.0f - exp (-float (twoPi) * body / fs);
+        topCut = 1.0f - exp (-float (twoPi) * top / fs);
+        // The same bloom per second, whatever the loop's size and the sample rate.
+        steep = bloom * total / (0.18f * 44100.0f);
+
+        slow = 1.0f - exp (-float (twoPi) * rate / fs);
+        renew -= 64;
+        if (renew <= 0)
+        {
+            renew = int (0.35f * fs / rate);
+            for (wrap<25> k) aim[k] = noise.getBipolar();
+        }
+    }
+
+    void main()
+    {
+        loop
+        {
+            if (cast != casting) pour();
+            if (countdown == 0) { update(); countdown = 64; }
+            --countdown;
+
+            if (struck)
+            {
+                struck = false;
+                strike = hit * pow (max (velocity, 0.0001f), velLevel);
+                let fc = hardness * pow (max (velocity, 0.01f), velHard);
+                softCoef = 1.0f - exp (-float (twoPi) * 2.3f * fc / float (processor.frequency));
+            }
+
+            // The mallet: an impulse through four poles, as soft felt lets very little treble through.
+            // Every hardness carries the same energy, so a soft one is low and wide.
+            soft[0] += softCoef * (strike / sqrt (max (softCoef, 0.001f)) - soft[0]);
+            soft[1] += softCoef * (soft[0] - soft[1]);
+            soft[2] += softCoef * (soft[1] - soft[2]);
+            soft[3] += softCoef * (soft[2] - soft[3]);
+            strike = 0;
+
+            // Drift: without it a short loop would ring with fixed tones.
+            for (wrap<25> k)
+            {
+                wander[k] += slow * (aim[k] - wander[k]);
+                smooth[k] += slow * (wander[k] - smooth[k]);
+            }
+
+            // A short delay whose length wanders.
+            hold.at (int (tick)) = wave + soft[3] + in + 1.0e-18f;
+            let d = 2.1f + delay * (1.0f + smooth[24]);
+            let whole = int (d);
+            let t = d - float (whole);
+            let at = int (tick) - whole;
+            float x = hold.at (at + 1) * (-t * (t - 1.0f) * (t - 2.0f) / 6.0f) + hold.at (at) * ((t + 1.0f) * (t - 1.0f) * (t - 2.0f) * 0.5f)
+                    + hold.at (at - 1) * (-(t + 1.0f) * t * (t - 2.0f) * 0.5f) + hold.at (at - 2) * ((t + 1.0f) * t * (t - 1.0f) / 6.0f);
+            ++tick;
+
+            // Every stage is a rotation, which neither adds nor removes energy however fast its
+            // angle moves, so the loop cannot run away.
+            let turn = dispersion / sqrt (1.0f - dispersion * dispersion);
+            for (wrap<24> k)
+            {
+                let a = turn + drift * smooth[k];
+                let c = 1.0f / sqrt (1.0f + a * a);
+                let s = a * c;
+                let held = line[k].at (int (pos) - length.at (int (k)));
+                line[k].at (int (pos)) = c * x - s * held;
+                x = s * x + c * held;
+
+                // Phase distortion: a one-sample allpass whose delay depends on the wave's own height,
+                // so slopes steepen as they travel. A sharp strike is steep already and turns to
+                // shimmer at once; a soft one has to climb there. Bloom sets how fast. The first half
+                // of the loop only spreads the strike out, or its spike would bloom all at once.
+                if (int (k) >= 12)
+                {
+                    let bend = steep * bent[k];
+                    let bc = 1.0f / sqrt (1.0f + bend * bend);
+                    let bs = bend * bc;
+                    let y = bs * x + bc * bent[k];
+                    bent[k] = bc * x - bs * bent[k];
+                    x = y;
+                }
+            }
+            ++pos;
+
+            // Bending also leaks a little energy down to a standstill. Metal cannot hold that, so drop it.
+            rest += restCoef * (x - rest);
+            x -= rest;
+
+            // Highs die sooner than lows.
+            damped += (1.0f - lossPole) * (x - damped);
+            wave = lossHigh * x + (lossLow - lossHigh) * damped;
+
+            low1 += cut * (x - low1);
+            low2 += cut * (x - low1 - low2);
+            high1 += topCut * (x - low1 - low2 - high1);
+            high2 += topCut * (high1 - high2);
+            out <- 6.0f * high2;
+            advance();
+        }
+    }
+}

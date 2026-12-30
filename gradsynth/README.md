@@ -1,7 +1,7 @@
 # gradsynth
 
 A node-based percussion synthesizer that learns sounds. Wire up a patch, give it
-a recording or point it at a plugin, and gradient descent sets the knobs. All DSP
+a recording or point it at a plugin, and it learns the knobs, by gradient descent or evolution. All DSP
 is written in [Cmajor](https://cmajor.dev). A learned patch plays in real time in the
 editor and exports as a Cmajor instrument.
 
@@ -58,11 +58,11 @@ patch's own pitch.
 | Family | Modules |
 |---|---|
 | Exciter | `Strike` (mallet or stick contact) |
-| Physical | `Membrane` (drum head), `Plate` (cymbals, gongs), `Comb` (sixteen nested combs in parallel), `Modal` (24 free resonances), `String` |
+| Physical | `Membrane` (drum head), `Waveguide` (cymbals, gongs), `Plate` (the same from 336 modes), `Modal` (24 free resonances), `String` |
 | Subtractive | `Boom` (falling sub), `NoiseBands`, `Osc`, `Noise`, `Filter` |
 | FM | `Metal` (bells, clangs), `FMOp` |
 | Additive | `Additive` (16 harmonics) |
-| Effect | `Drive`, `Room` |
+| Effect | `Comb` (twelve parallel combs), `Drive`, `Room` |
 | Control, utility | `Env`, `LFO`, `VCA`, `Mixer`, `Out` |
 | Custom | Your own Cmajor code |
 
@@ -71,23 +71,22 @@ editor. The `{}` button on a node shows its code and can turn it into a custom c
 
 ### Cymbals and gongs
 
-`Plate` is modal: 48 partials with learned pitches, levels and decays, plus 288 crowded
-modes above them, up to 17 kHz. What makes a crash is that a plate hit hard stops being
-linear, and energy climbs from low modes to high ones for a few tenths of a second after
-the strike. A full simulation of that is chaotic, so gradients through it are useless.
-`Plate` instead tracks the energy in bands and passes it upward at a rate that grows with
-loudness. Soft hits just ring; hard ones bloom. **Crash** sets how much and **Crash ease**
-how hard you must hit to get it.
+`Waveguide` is one feedback loop through 24 allpass filters of random length. They smear a
+hit into a wash with no separate harmonics to hear. The strike enters at ten points round the
+loop, because from one point it laps the loop as a clump and beats for the first second.
 
-Give the learner soft and hard hits together if you can. Soft ones show the low partials
-that a crash buries.
+Between those stages the wave bends its own phase: its height sets its speed, so its slopes
+steepen as it travels. That is the bloom. **Bloom** sets how fast it builds. A hard stick is
+steep already and shimmers at once; a soft mallet has to climb there, and a tap never does.
+Each stage is a rotation, which cannot add energy, so no setting runs away.
 
-`Comb` puts an allpass comb inside the feedback loop of another comb, sixteen times in
-parallel, so the usual harmonic series is bent out of line. The idea is from Ahn and Dudas,
-"Musical Applications of Nested Comb Filters for Inharmonic Resonator Effects" (ICMC 2013);
-the code here was written from summaries of the paper, not the text. It matched a crash
-cymbal less closely than `Plate` (9.8 against 7.6 dB, below), but has a character of its own.
-Try the `combs` preset.
+`Comb` is a separate bank of twelve parallel combs that colours it. **Nesting** hides an allpass
+comb inside each, which bends its harmonics out of line, after Ahn and Dudas, "Musical
+Applications of Nested Comb Filters for Inharmonic Resonator Effects" (ICMC 2013), as described
+in summaries of the paper. At 0 they are plain combs.
+
+`Plate` is the earlier modal model. It copies individual partials more closely, but sounds more
+mechanical and needs over 300 modes. No preset uses it now.
 
 ### Custom Cmajor code
 

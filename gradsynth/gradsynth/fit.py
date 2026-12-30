@@ -16,6 +16,12 @@ thinning decides.
 
 Several targets can share a patch, each with its own velocity and note. That is how
 "velocity to brightness" and the like get learned.
+
+Some patches defeat gradients altogether. Sliding a comb filter drags its teeth across the
+target's one by one, and a loop that bends its own phase is chaotic. Those are learned by
+evolution instead (CMA-ES): render a cloud of candidates, rank them, and move and reshape
+the cloud towards the better half. It needs no derivatives and copes well with up to about
+sixty parameters.
 """
 import math
 from dataclasses import dataclass, field
@@ -100,6 +106,14 @@ class Problem:
             total = sum(f(torch.from_numpy(self.render(u, k, seed)).to(self.device), transport) for k, f in enumerate(self.losses))
             return torch.nan_to_num(total.cpu() / len(self.targets), nan=math.inf)
 
+    def brightness(self, u, seed):
+        """How far the rise and fall of brightness is from the targets', plus how far the hits
+        are from each other's loudness."""
+        with torch.no_grad():
+            shape, level = zip(*[f.brightness(torch.from_numpy(self.render(u, k, seed)).to(self.device)) for k, f in enumerate(self.losses)])
+            shape, level = torch.cat(shape, 1).mean(1), torch.stack(level)
+            return torch.nan_to_num((shape + 0.2 * (level - level.mean(0)).abs().mean(0)).cpu(), nan=math.inf)
+
     def gradient(self, u, keys, seed, transport=0.):
         """Exact gradient with respect to the unconstrained parameters `keys`."""
         g = self.graph
@@ -142,6 +156,45 @@ def _all_partials(targets, sr, table):
         amp, _ = measure(order[0].audio, sr, out[:, 0])
         out[:, 1] = amp / max(1e-9, amp.max())
     return out
+
+
+class Evolution:
+    """CMA-ES (Hansen, "The CMA Evolution Strategy: A Tutorial")."""
+
+    def __init__(self, mean, sigma, size, gen):
+        n = len(mean)
+        self.mean, self.sigma, self.size, self.gen = mean.astype(float), sigma, size, gen
+        self.k = 0
+        w = math.log((size + 1) / 2) - np.log(np.arange(1, size // 2 + 1))
+        self.w = w / w.sum()
+        mu = 1 / (self.w ** 2).sum()
+        self.cs = (mu + 2) / (n + mu + 5)
+        self.ds = 1 + 2 * max(0, math.sqrt((mu - 1) / (n + 1)) - 1) + self.cs
+        self.cc = (4 + mu / n) / (n + 4 + 2 * mu / n)
+        self.c1 = 2 / ((n + 1.3) ** 2 + mu)
+        self.cmu = min(1 - self.c1, 2 * (mu - 2 + 1 / mu) / ((n + 2) ** 2 + mu))
+        self.mu, self.expected = mu, math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n))
+        self.C, self.ps, self.pc = np.eye(n), np.zeros(n), np.zeros(n)
+
+    def ask(self):
+        d, self.B = np.linalg.eigh(self.C)
+        self.d = np.sqrt(np.maximum(d, 1e-12))
+        z = torch.randn(self.size, len(self.mean), generator=self.gen).double().numpy()
+        self.y = z * self.d @ self.B.T
+        return np.clip(self.mean + self.sigma * self.y, -7, 7)
+
+    def tell(self, scores):
+        self.k += 1
+        y = self.y[np.argsort(scores)[:len(self.w)]]
+        step = self.w @ y
+        self.mean = np.clip(self.mean + self.sigma * step, -7, 7)
+        self.ps = (1 - self.cs) * self.ps + math.sqrt(self.cs * (2 - self.cs) * self.mu) * (self.B @ ((self.B.T @ step) / self.d))
+        length = np.linalg.norm(self.ps)
+        moving = length / math.sqrt(1 - (1 - self.cs) ** (2 * self.k)) < (1.4 + 2 / (len(step) + 1)) * self.expected
+        self.pc = (1 - self.cc) * self.pc + moving * math.sqrt(self.cc * (2 - self.cc) * self.mu) * step
+        self.C = ((1 - self.c1 - self.cmu + (not moving) * self.c1 * self.cc * (2 - self.cc)) * self.C
+                  + self.c1 * np.outer(self.pc, self.pc) + self.cmu * (y.T * self.w) @ y)
+        self.sigma = min(3., self.sigma * math.exp(min(1., self.cs / self.ds * (length / self.expected - 1))))
 
 
 def _initialise(problem, pop, spread, gen, warm):
@@ -194,10 +247,12 @@ def _initialise(problem, pop, spread, gen, warm):
 
 
 def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, transport=0.5,
-        max_seconds=2.5, warm=True, seed=0, device=None, report_every=10, normalise=True):
+        max_seconds=2.5, warm=True, seed=0, device=None, report_every=10, normalise=True, method="auto"):
     """Generator of Progress. The last one has done=True and holds the result.
 
     targets: a mono tensor at `sr`, or a list of Target.
+    method: "gradient", "evolution", or "auto", which evolves patches that have
+    an unlocked parameter annotated `learn: "evolution"` or `"bloom"`, if they are small enough.
     """
     device = pick_device(device)
     if isinstance(targets, torch.Tensor):
@@ -218,6 +273,13 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
     coarse = Problem(graph, [Target(resample(t.audio, sr, sr // 2), t.velocity, t.semitones) for t in ready], sr // 2, device) \
         if sr >= 32000 and population > 2 else fine
     gen = torch.Generator().manual_seed(seed)
+    if method == "auto":
+        small = sum(graph.spec[k].size or 1 for k in keys) <= 60
+        method = "evolution" if small and any(graph.spec[k].learn in ("evolution", "bloom") for k in keys) else "gradient"
+    if method == "evolution":
+        for f in fine.losses:
+            f.wash = True
+        spread /= 3  # it widens its own search, and a bloom is easily lost by jumping too far
     u = _initialise(problem, population, spread, gen, warm)
     opt = Adam(u, keys)
     phase = [k for k in keys if graph.spec[k].phase]
@@ -241,6 +303,44 @@ def fit(patch, targets, sr=44100, steps=200, population=8, lr=0.08, spread=0.6, 
         return Progress(step, steps, best_loss, start, len(s), graph.to_patch(best), audio, done)
 
     yield snapshot(0)
+    if method == "evolution":
+        def evolve(keys, score):
+            flat = lambda one: torch.cat([one[k].reshape(-1) for k in keys]).double().numpy()
+            search = Evolution(flat({k: v[score(u).argmin()] for k, v in u.items()}), spread, 3 * population, gen)
+            while True:
+                x, at = torch.from_numpy(search.ask()).float(), 0
+                crowd = {k: v[:1].expand(len(x), *v.shape[1:]).clone() for k, v in u.items()}
+                for k in keys:
+                    n = graph.spec[k].size or 1
+                    crowd[k] = x[:, at:at + n].reshape(len(x), *u[k].shape[1:])
+                    at += n
+                s = score(crowd)
+                search.tell(s.numpy())
+                yield crowd, s
+
+        # How a bloom builds hangs on a few knobs of the strike and the loop, and is a narrow
+        # target that the full score would trade away for a better average tone. So settle those
+        # first, by brightness over time alone, then keep them while the rest is learned.
+        bloom, step = [k for k in keys if graph.spec[k].learn == "bloom"], 0
+        if bloom and all(f.course for f in fine.losses):
+            brightest = math.inf
+            for step, (crowd, s) in zip(range(1, max(1, steps * 2 // 5) + 1), evolve(bloom, lambda c: fine.brightness(c, 1))):
+                if s.min().item() < brightest:
+                    brightest = s.min().item()
+                    best = {k: v[s.argmin()][None].clone() for k, v in crowd.items()}
+                    best_loss = fine.loss(best, 1).item()
+                if step % report_every == 0:
+                    yield snapshot(step)
+            keys = [k for k in keys if k not in bloom] or keys
+            u = {k: best[k].expand_as(v).clone() if k in bloom else v for k, v in u.items()}
+        for step, (crowd, s) in zip(range(step + 1, steps + 1), evolve(keys, lambda c: fine.loss(c, 1))):
+            if s.min().item() < best_loss:
+                best_loss = s.min().item()
+                best = {k: v[s.argmin()][None].clone() for k, v in crowd.items()}
+            if step % report_every == 0 and step < steps:
+                yield snapshot(step)
+        yield snapshot(steps, done=True)
+        return
     cuts = {steps // 6: max(1, population // 2), steps // 3: max(1, population // 4), steps * 3 // 5: max(1, population // 8)}
     for step in range(1, steps + 1):
         # Transport steers early on, then fades so the precise loss has the last word.

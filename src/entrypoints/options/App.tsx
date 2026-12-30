@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, Field, Input, Label } from '@headlessui/react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Checkbox, Field, Input, Label, type InputProps } from '@headlessui/react';
 import { CheckIcon } from '@heroicons/react/16/solid';
 import { createBackup, parseBackup, restoreBackup } from '@/utils/backup';
-import { sendMessage } from '@/utils/messaging';
-import { checkServer, parseServerUrl, type Server } from '@/utils/server';
+import { sendMessage, type AccountState } from '@/utils/messaging';
 import type { Settings } from '@/utils/types';
 
 const secondaryClass = "h-10 grow rounded-sm text-stone-200 border-2 border-stone-600 hover:border-emerald-400 cursor-pointer";
@@ -38,75 +37,121 @@ function Threshold({ label, hint, value, max, onChange }: ThresholdProps) {
 
 const textInputClass = "w-full h-10 px-2 rounded-sm bg-stone-800 border-2 border-stone-600 text-stone-200 focus:outline-none focus:border-emerald-400";
 
-function ServerSection() {
-  const [current, setCurrent] = useState<Server | null>(null);
-  const [url, setUrl] = useState("");
-  const [password, setPassword] = useState("");
+const linkClass = "text-sm underline cursor-pointer text-stone-300";
+
+function AccountSection({ onSync }: { onSync: () => void }) {
+  // Undefined until known.
+  const [account, setAccount] = useState<AccountState | null>();
+  const refresh = useCallback(async () => setAccount(await sendMessage("getAccount", undefined)), []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const handleChange = async () => {
+    await refresh();
+    onSync();
+  };
+  return (
+    <section className="space-y-3 border-t border-stone-600 pt-6">
+      <h2 className="text-xl text-emerald-500">Account</h2>
+      {account === null && <SignInForm onChange={handleChange} />}
+      {account && <AccountDetails account={account} onChange={handleChange} />}
+    </section>
+  );
+}
+
+function SignInForm({ onChange }: { onChange: () => void }) {
+  const [fields, setFields] = useState({ url: "", name: "", password: "", invite: "" });
+  const [isNew, setIsNew] = useState(false);
   const [message, setMessage] = useState("");
 
-  useEffect(() => {
-    sendMessage("getServer", undefined).then(server => {
-      setCurrent(server);
-      setUrl(server?.url ?? "");
-      setPassword(server?.password ?? "");
-    });
-  }, []);
-
-  const apply = async (server: Server | null) => {
-    await sendMessage("setServer", server);
-    setCurrent(server);
-  };
-
-  const connect = async () => {
-    setMessage("Connecting…");
+  const submit = async () => {
+    setMessage(isNew ? "Creating your account…" : "Signing in…");
     try {
       // Firefox asks before an extension may send page content anywhere. This has to
       // come first, because browsers only allow it right after a click.
       if (import.meta.env.FIREFOX) {
-        const isAllowed = await browser.permissions.request({ data_collection: ["websiteContent"] } as any);
-        if (!isAllowed) throw new Error("Without this permission, images can't be sent to your server");
+        const isAllowed = await browser.permissions.request(
+          { data_collection: ["authenticationInfo", "websiteContent"] } as any,
+        );
+        if (!isAllowed) throw new Error("Without this permission, nothing can be sent to your server");
       }
-      const server = { url: parseServerUrl(url), password: password.trim() };
-      await checkServer(server);
-      await apply(server);
-      setUrl(server.url);
-      setMessage("Connected. Your server now does the work.");
+      const { invite, ...credentials } = fields;
+      await sendMessage("signIn", { ...credentials, ...(isNew && { invite }) });
+      onChange();
     } catch (error) {
       setMessage((error as Error).message);
     }
   };
 
+  const input = (key: keyof typeof fields, label: string, props: InputProps) => (
+    <Input
+      autoCapitalize="none" autoCorrect="off" spellCheck={false} required className={textInputClass}
+      aria-label={label} placeholder={label} value={fields[key]}
+      onChange={event => setFields({ ...fields, [key]: event.target.value })}
+      {...props}
+    />
+  );
   return (
-    <section className="space-y-2 border-t border-stone-600 pt-6">
-      <h2 className="text-xl text-emerald-500">Use my server</h2>
+    <>
       <p className="text-xs text-stone-400">
-        For slow devices. A small copy of each new image you see, and any words you add, go to a server you run. While it can't be reached, new images stay unchecked.
+        Keeps your collections and settings the same on all your devices, through a server you run. What is on this device now is added to the account.
       </p>
-      <form className="space-y-2" onSubmit={event => { event.preventDefault(); void connect(); }}>
-        <Input
-          type="text" inputMode="url" autoComplete="off" className={textInputClass}
-          aria-label="Server address" placeholder="https://clip.example.com"
-          value={url} onChange={event => setUrl(event.target.value)}
-        />
-        <Input
-          type="password" autoComplete="off" className={textInputClass}
-          aria-label="Server password" placeholder="Password"
-          value={password} onChange={event => setPassword(event.target.value)}
-        />
-        <div className="flex gap-2">
-          <Button type="submit" className={secondaryClass}>Connect</Button>
-          {current && (
-            <Button className={secondaryClass} onClick={async () => {
-              await apply(null);
-              setMessage("This device does the work again");
-            }}>
-              Stop using it
-            </Button>
-          )}
-        </div>
+      <form className="space-y-2" onSubmit={event => { event.preventDefault(); void submit(); }}>
+        {input("url", "Server address", { type: "text", inputMode: "url", placeholder: "https://clip.example.com" })}
+        {input("name", "Name", { type: "text", autoComplete: "username" })}
+        {input("password", isNew ? "Password, at least 10 characters" : "Password", {
+          type: "password", autoComplete: isNew ? "new-password" : "current-password", minLength: isNew ? 10 : undefined,
+        })}
+        {isNew && input("invite", "Invite code, from your server's .env file", { type: "text", autoComplete: "off" })}
+        <Button type="submit" className={`${secondaryClass} w-full`}>{isNew ? "Create account" : "Sign in"}</Button>
       </form>
+      <Button className={linkClass} onClick={() => { setIsNew(!isNew); setMessage(""); }}>
+        {isNew ? "I already have an account" : "Create an account"}
+      </Button>
       <p role="status" className="min-h-5 text-center text-sm text-emerald-300">{message}</p>
-    </section>
+    </>
+  );
+}
+
+function AccountDetails({ account, onChange }: { account: AccountState, onChange: () => void }) {
+  const [isWorking, setIsWorking] = useState(false);
+  const run = async (action: () => Promise<unknown>) => {
+    setIsWorking(true);
+    await action();
+    onChange();
+    setIsWorking(false);
+  };
+
+  const { syncedAt, error } = account;
+  const syncedText = syncedAt ? `Last synced ${new Date(syncedAt).toLocaleString()}` : "Not synced yet";
+  return (
+    <>
+      <p className="text-sm text-stone-300 break-words">
+        Signed in as <strong>{account.name}</strong> at {new URL(account.url).host}
+      </p>
+      <p role="status" className={`text-sm ${error ? "text-red-300" : "text-emerald-300"}`}>
+        {isWorking ? "Working…" : error ? `Couldn't sync: ${error}. ${syncedText}.` : syncedText}
+      </p>
+      <Field className="flex gap-2 items-start">
+        <Checkbox
+          checked={account.runsModel} disabled={isWorking}
+          onChange={runsModel => run(() => sendMessage("setServerRunsModel", runsModel))}
+          className="group size-5 mt-0.5 shrink-0 rounded-sm border-2 border-stone-500 data-checked:bg-emerald-400 cursor-pointer"
+        >
+          <CheckIcon className="hidden group-data-checked:block size-4" />
+        </Checkbox>
+        <div>
+          <Label className="text-sm text-stone-300 cursor-pointer">Check images on the server</Label>
+          <p className="text-xs text-stone-400">
+            Only for this device, if it is slow. A small copy of each new image you see goes to your server. While it can't be reached, new images stay unchecked.
+          </p>
+        </div>
+      </Field>
+      <div className="flex gap-2">
+        <Button className={secondaryClass} disabled={isWorking} onClick={() => run(() => sendMessage("syncNow", undefined))}>Sync now</Button>
+        <Button className={secondaryClass} disabled={isWorking} onClick={() => run(() => sendMessage("signOut", undefined))}>Sign out</Button>
+      </div>
+      <p className="text-xs text-stone-400">Signing out keeps your collections on this device.</p>
+    </>
   );
 }
 
@@ -185,9 +230,8 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState("");
 
-  useEffect(() => {
-    sendMessage("getSettings", undefined).then(setSettings);
-  }, []);
+  const loadSettings = useCallback(async () => setSettings(await sendMessage("getSettings", undefined)), []);
+  useEffect(() => { loadSettings(); }, [loadSettings]);
 
   if (settings === null) return null;
 
@@ -242,7 +286,7 @@ export default function App() {
         Clear image cache
       </Button>
       <p role="status" className="h-5 text-center text-sm text-emerald-300">{message}</p>
-      <ServerSection />
+      <AccountSection onSync={loadSettings} />
       <BackupSection onRestore={update} />
     </div>
   );

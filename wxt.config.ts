@@ -24,8 +24,8 @@ export default defineConfig({
         gecko: {
           id: 'clipsnipe@voxelith',
           strict_min_version: '140.0',
-          // Images only leave the device if the user sets up a server, which asks first.
-          data_collection_permissions: { required: ['none'], optional: ['websiteContent'] },
+          // Images only leave the device if the user signs in to a server, which asks first.
+          data_collection_permissions: { required: ['none'], optional: ['authenticationInfo', 'websiteContent'] },
         },
         gecko_android: { strict_min_version: '142.0' },
       },

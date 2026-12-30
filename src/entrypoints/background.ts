@@ -1,10 +1,12 @@
 import { createEngine } from "@/engine";
+import { DamagedError } from "@/utils/backup";
 import { db } from "@/utils/db";
-import { onMessage, sendMessage } from "@/utils/messaging";
+import { onMessage, sendMessage, type SyncStatus } from "@/utils/messaging";
 import { loadReference, loadReferenceWords } from "@/utils/reference";
 import { buildMatcher, isHidden, type Group } from "@/utils/scoring";
 import { isHiddenBySmartModel, trainSmartModel, type SmartModel } from "@/utils/smart";
-import type { Server } from "@/utils/server";
+import { createSyncApi, signIn, signOut, type Account, type Server } from "@/utils/server";
+import { sync } from "@/utils/sync";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 import { average, similarity } from "@/utils/vectors";
 
@@ -24,6 +26,11 @@ const SAME_IMAGE = 0.999;
 /** Increase when training changes, to replace stored models. */
 const SMART_MODEL_VERSION = 1;
 
+/** Changes made quickly after each other are synced together. */
+const SYNC_DELAY_MS = 2000;
+/** Opening pages looks for changes from other devices, this often at most. */
+const SYNC_INTERVAL_MS = 60_000;
+
 /** Decides whether one collection hides an image. */
 type Matcher = (vector: ArrayLike<number>) => boolean;
 
@@ -38,7 +45,13 @@ export default defineBackground({
 });
 
 function main() {
-  const getServer = () => storage.getItem<Server>("local:server");
+  const getAccount = () => storage.getItem<Account>("local:account");
+
+  /** Where to run the model. Null for this device. */
+  const getServer = async (): Promise<Server | null> => {
+    const account = await getAccount();
+    return account?.runsModel ? { url: account.url, token: account.token } : null;
+  };
 
   const rawEngine = createEngine();
   const engine = {
@@ -152,12 +165,69 @@ function main() {
 
   let tellTabsTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Call after changing collections, examples or settings. */
-  const notifyFilterChanged = () => {
+  const refreshFilter = () => {
     filter = null;
     // Labelling several images quickly should retrain and recheck pages once.
     clearTimeout(tellTabsTimer);
     tellTabsTimer = setTimeout(tellTabs, 250);
+  };
+
+  // --- Sync ---
+
+  let syncing: Promise<void> | null = null;
+  let isSyncWanted = false;
+  let syncTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const syncOnce = async () => {
+    const account = await getAccount();
+    if (!account) return;
+    const status = await storage.getItem<SyncStatus>("local:syncStatus") ?? {};
+    try {
+      const hasChanged = await sync({
+        db,
+        api: createSyncApi(account),
+        readSettings: () => storage.getItem<Partial<Settings>>("local:settings"),
+        writeSettings: settings => storage.setItem("local:settings", { ...defaultSettings, ...settings }),
+      });
+      if (hasChanged) refreshFilter();
+      await storage.setItem<SyncStatus>("local:syncStatus", { syncedAt: Date.now() });
+    } catch (error) {
+      const message = error instanceof DamagedError
+        ? "Update ClipSnipe on this device to sync again"
+        : (error as Error).message;
+      await storage.setItem<SyncStatus>("local:syncStatus", { ...status, error: message });
+    }
+  };
+
+  /** One at a time. Asking during a sync runs another, to include the latest changes. */
+  const syncNow = (): Promise<void> => {
+    clearTimeout(syncTimer);
+    isSyncWanted = true;
+    syncing ??= (async () => {
+      while (isSyncWanted) {
+        isSyncWanted = false;
+        await syncOnce();
+      }
+    })().finally(() => { syncing = null; });
+    return syncing;
+  };
+
+  const scheduleSync = () => {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, SYNC_DELAY_MS);
+  };
+
+  let lastCheck = 0;
+  const syncIfDue = () => {
+    if (Date.now() - lastCheck < SYNC_INTERVAL_MS) return;
+    lastCheck = Date.now();
+    void syncNow();
+  };
+
+  /** Call after changing collections, examples or settings. */
+  const notifyFilterChanged = () => {
+    refreshFilter();
+    scheduleSync();
   };
 
   // --- Image embeddings ---
@@ -214,6 +284,7 @@ function main() {
   // --- Filtering ---
 
   onMessage("getFilterState", async () => {
+    syncIfDue();
     const [settings, enabled, examples] = await Promise.all([
       getSettings(), db.collections.filter(c => c.enabled).primaryKeys(), db.examples.toArray(),
     ]);
@@ -246,17 +317,62 @@ function main() {
     notifyFilterChanged();
   });
 
-  onMessage("getServer", getServer);
+  onMessage("clearImageCache", () => db.embeddings.clear());
 
-  onMessage("setServer", async ({ data: server }) => {
-    if (server) await storage.setItem("local:server", server);
-    else await storage.removeItem("local:server");
+  // --- Account ---
+
+  const saveAccount = async (account: Account | null) => {
+    const hadServer = await getServer() !== null;
+    if (account) await storage.setItem("local:account", account);
+    else await storage.removeItem("local:account");
+    if (hadServer === (account?.runsModel ?? false)) return;
     // The server may use another variant than this device. The next image will tell.
     await storage.removeItem("local:variant");
-    notifyFilterChanged();
+    refreshFilter();
+  };
+
+  /** Without this, a later sign-in could take missing items for deleted ones. */
+  const forgetSync = async () => {
+    // A sync that is under way would write to it.
+    isSyncWanted = false;
+    await syncing;
+    await db.synced.clear();
+    await storage.removeItem("local:syncStatus");
+  };
+
+  onMessage("getAccount", async () => {
+    const account = await getAccount();
+    if (!account) return null;
+    const { url, name, runsModel } = account;
+    return { url, name, runsModel, ...await storage.getItem<SyncStatus>("local:syncStatus") };
   });
 
-  onMessage("clearImageCache", () => db.embeddings.clear());
+  onMessage("signIn", async ({ data }) => {
+    const account = await signIn(data);
+    const previous = await getAccount();
+    await saveAccount(null);
+    await forgetSync();
+    await saveAccount({ ...account, runsModel: previous?.runsModel ?? false });
+    await syncNow();
+  });
+
+  onMessage("signOut", async () => {
+    const account = await getAccount();
+    await saveAccount(null);
+    await forgetSync();
+    // The device is signed out either way.
+    if (account) await signOut(account).catch(() => {});
+  });
+
+  onMessage("setServerRunsModel", async ({ data: runsModel }) => {
+    const account = await getAccount();
+    if (account) await saveAccount({ ...account, runsModel });
+  });
+
+  onMessage("syncNow", syncNow);
+
+  // Version 0.8.0 kept a server password here, which nothing uses any more.
+  void storage.removeItem("local:server");
 
   // --- Collections ---
 
@@ -286,6 +402,7 @@ function main() {
   onMessage("createCollection", async ({ data }) => {
     const collection: Collection = { ...data, id: crypto.randomUUID(), enabled: true };
     await db.collections.add(collection);
+    scheduleSync();
     return collection;
   });
 

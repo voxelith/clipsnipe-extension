@@ -1,42 +1,69 @@
 # ClipSnipe server
 
-Runs the CLIP model for devices that are too slow to do it themselves, such as phones. It is optional: by default the extension runs the model on the device.
+An optional server that you run yourself. It does two things:
 
-The device shrinks each new image to 224×224 pixels and sends that. The server answers with 512 numbers. Matching, collections and the cache stay on the device. The server does not store or log images, words or addresses, but whoever controls it could see them.
+- **Accounts:** keeps your collections, examples and settings the same on all your devices.
+- **Checking images:** runs the CLIP model for devices that are too slow, such as phones. Each device has its own switch for this, which is off at first.
 
-## What to rent
+## What you need
 
-- A small Linux server with 2 CPU cores and 2 GB of memory. No GPU is needed: two cores handle about 30 images per second.
-- About 5 GB of free disk space.
-- A domain name, or a subdomain, that points at the server's IP address. HTTPS needs it.
-- Ports 80 and 443 open.
-
-A location near you keeps the wait short.
+- A Linux machine with [Docker](https://docs.docker.com/engine/install/), 2 CPU cores, 1 GB of free memory and 5 GB of free disk space. No GPU is needed.
+- An address with HTTPS that your devices can reach. The extension refuses plain `http://`, except for `localhost`.
 
 ## Setting it up
 
-Install [Docker](https://docs.docker.com/engine/install/) on the server, copy this folder to it, and in the folder:
-
 ```bash
-cp .env.example .env
+git clone https://github.com/voxelith/clipsnipe-extension.git
 ```
 
-Set `DOMAIN` in `.env`, and set `PASSWORD` to the output of:
-
 ```bash
-openssl rand -hex 24
+cd clipsnipe-extension/server && cp .env.example .env
 ```
 
-Then start it. The first time takes a few minutes, because it downloads the model.
+Set `INVITE_CODE` in `.env` to the output of this command. It is needed to create an account, so that strangers can't.
+
+```bash
+openssl rand -hex 12
+```
+
+Then choose how the server gets HTTPS. The first start takes a few minutes, because it downloads the model.
+
+**If the machine already has a reverse proxy**, such as Caddy, nginx or Traefik, let it forward to `127.0.0.1:8080`. It must accept requests of 2 MB (nginx: `client_max_body_size 2m;`). Change `PORT` in `.env` if 8080 is taken.
 
 ```bash
 docker compose up -d --build
 ```
 
-Caddy gets the HTTPS certificate by itself. In the extension, open **Settings and backup**, enter the address and password under **Use my server**, and press **Connect**.
+**If it doesn't**, use the included Caddy, which gets a certificate by itself. Point a domain at the machine, set `DOMAIN` in `.env`, and open ports 80 and 443.
 
-To change the password, edit `.env` and run the last command again.
+```bash
+docker compose --profile https up -d --build
+```
 
-## Without Docker
+In the extension, open **Account and settings**, press **Create an account**, and enter the address, a name, a password and the invite code. On your other devices, sign in with the same name and password.
 
-With Node 22 or later, `npm install` and `PASSWORD=… npm start` listen on port 8080. Set `HOST=127.0.0.1` to accept only this computer. The extension allows plain `http://` only for `localhost`, so anything else needs an HTTPS proxy in front.
+## Looking after it
+
+List accounts:
+
+```bash
+docker compose exec clip node accounts.mjs list
+```
+
+Set a new password if you forgot yours. This signs every device out:
+
+```bash
+docker compose exec clip node accounts.mjs reset-password NAME
+```
+
+Delete an account and everything it synced. Devices keep their own copies:
+
+```bash
+docker compose exec clip node accounts.mjs delete NAME
+```
+
+Accounts are in the `data` volume, which `docker compose down -v` deletes. To update, run `git pull` and start it again.
+
+## What it can see
+
+Synced collections are stored as they are, including small copies of the images you picked, so anyone who controls the machine can see them. Passwords and device tokens are only stored as hashes. Images sent to be checked are not stored or logged.

@@ -264,7 +264,7 @@ export default defineUnlistedScript(() => {
     if (serverRequests >= SERVER_REQUESTS || serverJobs.length === 0) return;
     serverRequests++;
     const { server } = serverJobs[0];
-    const isSame = (job: ServerJob) => job.server.url === server.url && job.server.password === server.password;
+    const isSame = (job: ServerJob) => job.server.url === server.url && job.server.token === server.token;
     const batch = serverJobs.filter(isSame).slice(0, SERVER_BATCH);
     serverJobs = serverJobs.filter(job => !batch.includes(job));
     try {

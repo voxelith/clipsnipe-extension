@@ -48,7 +48,13 @@ export async function restoreBackup({ settings, collections, examples }: Backup)
 
 type Fields = Record<string, unknown>;
 
-const damaged = () => new Error('This backup is damaged, so nothing was restored.');
+export class DamagedError extends Error {
+  constructor() {
+    super('This backup is damaged, so nothing was restored.');
+  }
+}
+
+const damaged = () => new DamagedError();
 
 function toFields(value: unknown): Fields {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw damaged();
@@ -78,7 +84,8 @@ function pick(fields: Fields, type: 'number' | 'boolean', names: string[]): Fiel
   }));
 }
 
-function toCollection(fields: Fields): Collection {
+export function toCollection(value: unknown): Collection {
+  const fields = toFields(value);
   const type = fields.type as CollectionType;
   if (!COLLECTION_TYPES.includes(type)) throw damaged();
   const { name } = toFields(fields.metadata);
@@ -91,7 +98,8 @@ function toCollection(fields: Fields): Collection {
   };
 }
 
-function toExample(fields: Fields): Example {
+export function toExample(value: unknown): Example {
+  const fields = toFields(value);
   const base = {
     id: toText(fields.id),
     collectionId: toText(fields.collectionId),
@@ -109,6 +117,14 @@ function toExample(fields: Fields): Example {
   // Any other address would be downloaded when the thumbnail is shown.
   if (fields.kind !== 'image' || !thumbnail.startsWith('data:image/')) throw damaged();
   return { ...base, kind: 'image', allow: fields.allow === true, thumbnail, variant: toText(fields.variant) };
+}
+
+export function toSettings(value: unknown): Partial<Settings> {
+  const fields = toFields(value);
+  return {
+    ...pick(fields, 'number', ['imageThreshold', 'textThreshold']),
+    ...pick(fields, 'boolean', ['hideUnchecked']),
+  };
 }
 
 /** Reads the text of a backup file. Throws an error that can be shown to the user. */
@@ -129,10 +145,7 @@ export function parseBackup(text: string): Backup {
     app: 'ClipSnipe',
     format: data.format,
     createdAt: toText(data.createdAt),
-    settings: {
-      ...pick(toFields(data.settings), 'number', ['imageThreshold', 'textThreshold']),
-      ...pick(toFields(data.settings), 'boolean', ['hideUnchecked']),
-    },
+    settings: toSettings(data.settings),
     collections,
     examples: toList(data.examples).map(toExample).filter(({ collectionId }) => ids.has(collectionId)),
   };

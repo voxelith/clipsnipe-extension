@@ -11,7 +11,11 @@ export default function App() {
   const refresh = useCallback(async () => {
     setCollections(await sendMessage("getCollections", undefined));
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    refresh();
+    // Shows what changed on other devices, if there is an account.
+    sendMessage("syncNow", undefined).then(refresh);
+  }, [refresh]);
 
   const [newCollection, setNewCollection] = useState<CollectionCreate | null>(null);
   const isCreating = newCollection !== null;
@@ -77,7 +81,7 @@ export default function App() {
           className='shrink-0 px-3 py-2 pointer-coarse:py-4 text-xs pointer-coarse:text-sm text-emerald-200 underline cursor-pointer'
           onClick={() => browser.runtime.openOptionsPage()}
         >
-          Settings and backup
+          Account and settings
         </button>
       </div>
       <div

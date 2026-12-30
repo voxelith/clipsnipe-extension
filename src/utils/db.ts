@@ -17,32 +17,47 @@ export interface StoredModel {
   model: SmartModel;
 }
 
-const db = new Dexie('ClipSnipeDatabase') as Dexie & {
+/** An item as it was after the last sync, or how far this device has read. */
+export type SyncedState = { key: string, fingerprint: string, revision?: undefined }
+  | { key: 'cursor', revision: number, fingerprint?: undefined };
+
+export type Database = Dexie & {
   collections: Table<Collection, string>,
   examples: Table<Example, string>,
   embeddings: Table<CachedEmbedding, string>,
   models: Table<StoredModel, string>,
+  synced: Table<SyncedState, string>,
 };
 
-db.version(1).stores({
-  scores: '[url+collection_id], score',
-  collections: '&id'
-});
+export function openDatabase(name: string): Database {
+  const db = new Dexie(name) as Database;
 
-// Version 2 moves everything the server used to hold into the extension.
-db.version(2).stores({
-  scores: null,
-  collections: '&id',
-  examples: '&id, collectionId',
-  embeddings: '&key, createdAt',
-}).upgrade(tx => tx.table('collections').toCollection().modify(collection => {
-  collection.enabled = true;
-  collection.type ??= 'mean';
-  collection.metadata ??= {};
-}));
+  db.version(1).stores({
+    scores: '[url+collection_id], score',
+    collections: '&id'
+  });
 
-db.version(3).stores({
-  models: '&collectionId',
-});
+  // Version 2 moves everything the server used to hold into the extension.
+  db.version(2).stores({
+    scores: null,
+    collections: '&id',
+    examples: '&id, collectionId',
+    embeddings: '&key, createdAt',
+  }).upgrade(tx => tx.table('collections').toCollection().modify(collection => {
+    collection.enabled = true;
+    collection.type ??= 'mean';
+    collection.metadata ??= {};
+  }));
 
-export { db };
+  db.version(3).stores({
+    models: '&collectionId',
+  });
+
+  db.version(4).stores({
+    synced: '&key',
+  });
+
+  return db;
+}
+
+export const db = openDatabase('ClipSnipeDatabase');

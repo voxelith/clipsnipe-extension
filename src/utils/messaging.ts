@@ -1,19 +1,35 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { EngineStatus, ImageResult } from '@/engine/protocol';
-import type { Server } from './server';
+import type { Account, Credentials, Server } from './server';
 import type {
   Collection, CollectionCreate, CollectionDetails, CollectionUpdate, FilterState, Settings,
   Unreadable, Verdict,
 } from './types';
+
+export interface SyncStatus {
+  /** When the last successful sync was. */
+  syncedAt?: number;
+  /** Why the latest sync failed. */
+  error?: string;
+}
+
+export type AccountState = Pick<Account, 'url' | 'name' | 'runsModel'> & SyncStatus;
 
 interface ProtocolMap {
   // Settings
   getSettings(): Settings;
   updateSettings(settings: Partial<Settings>): void;
   clearImageCache(): void;
-  /** Null while the model runs on this device. */
-  getServer(): Server | null;
-  setServer(server: Server | null): void;
+
+  // Account
+  getAccount(): AccountState | null;
+  /** Signs in, or creates an account if there is an invite code. */
+  signIn(credentials: Credentials): void;
+  /** Keeps the collections on this device. */
+  signOut(): void;
+  setServerRunsModel(runsModel: boolean): void;
+  /** Resolves when done, also if it failed. See `getAccount` for the result. */
+  syncNow(): void;
 
   // Collections
   getCollections(): CollectionDetails[];

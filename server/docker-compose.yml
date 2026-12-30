@@ -3,16 +3,21 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      PASSWORD: ${PASSWORD:?Set PASSWORD in the .env file}
+      INVITE_CODE: ${INVITE_CODE:?Set INVITE_CODE in the .env file}
+    # Only reachable from this machine. A reverse proxy adds HTTPS.
+    ports: ["127.0.0.1:${PORT:-8080}:8080"]
+    volumes: ["data:/data"]
 
-  # Receives requests from the internet, and gets the HTTPS certificate.
+  # Optional, for machines without a reverse proxy: docker compose --profile https up -d
   caddy:
     image: caddy:2
+    profiles: [https]
     restart: unless-stopped
     ports: ["80:80", "443:443"]
-    command: caddy reverse-proxy --from ${DOMAIN:?Set DOMAIN in the .env file} --to clip:8080
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to clip:8080
     volumes: ["caddy:/data"]
     depends_on: [clip]
 
 volumes:
+  data:
   caddy:

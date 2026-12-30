@@ -1,6 +1,6 @@
 # ClipSnipe
 
-A browser extension that hides images matching collections you define, using CLIP embeddings. Everything runs in the browser: images are not sent to a server, unless you set up [your own](server/README.md).
+A browser extension that hides images matching collections you define, using CLIP embeddings. Everything runs in the browser: images are not sent to a server, unless you turn that on for [your own](server/README.md).
 
 ## Using it
 
@@ -49,9 +49,15 @@ The classifier only judges images that already match a hide group. On its own it
 
 **Settings and backup** in the popup saves your collections, examples and settings to a JSON file, and restores them. Restoring returns the collections in the file to how they were, and keeps any others. The file holds small copies of the images you picked. The image cache and trained models are left out, because the extension rebuilds them.
 
-## Using a server
+## Accounts and your own server
 
-The model runs on the device, in a Web Worker. For devices that are too slow, **Use my server** in the settings hands that part to a server you run. See [server/README.md](server/README.md). The password is stored on the device and is not part of backups.
+Nothing needs a server: the model runs on the device, in a Web Worker. If you run [the server](server/README.md), an account on it keeps your collections and settings the same on all your devices. Devices that are too slow for the model can also let the server check their images.
+
+A device syncs a few seconds after you change something, when you open the popup, and at most once a minute when you open pages. If the same thing changed on two devices, the last one to sync wins. Turning a collection off turns it off everywhere.
+
+## Firefox and Android
+
+`npm run zip:firefox` builds the version for Firefox, which also runs on Firefox for Android. Firefox only installs add-ons signed by Mozilla: submit the zip at [addons.mozilla.org](https://addons.mozilla.org/developers/), along with the sources zip that the same command makes.
 
 ## How it works
 

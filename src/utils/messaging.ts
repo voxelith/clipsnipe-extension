@@ -1,5 +1,6 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { EngineStatus, ImageResult } from '@/engine/protocol';
+import type { Server } from './server';
 import type {
   Collection, CollectionCreate, CollectionDetails, CollectionUpdate, FilterState, Settings,
   Unreadable, Verdict,
@@ -10,6 +11,9 @@ interface ProtocolMap {
   getSettings(): Settings;
   updateSettings(settings: Partial<Settings>): void;
   clearImageCache(): void;
+  /** Null while the model runs on this device. */
+  getServer(): Server | null;
+  setServer(server: Server | null): void;
 
   // Collections
   getCollections(): CollectionDetails[];
@@ -33,8 +37,8 @@ interface ProtocolMap {
   handleElementPick(data: { collectionId: string, allow: boolean }): void;
 
   // Background to offscreen document
-  engineEmbedImage(data: { url: string, thumbnail: boolean }): ImageResult;
-  engineEmbedText(text: string): number[];
+  engineEmbedImage(data: { url: string, thumbnail: boolean, server: Server | null }): ImageResult;
+  engineEmbedText(data: { text: string, server: Server | null }): number[];
   engineStatus(): EngineStatus;
 }
 

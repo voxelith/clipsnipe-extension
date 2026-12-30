@@ -4,6 +4,7 @@ import { onMessage, sendMessage } from "@/utils/messaging";
 import { loadReference, loadReferenceWords } from "@/utils/reference";
 import { buildMatcher, isHidden, type Group } from "@/utils/scoring";
 import { isHiddenBySmartModel, trainSmartModel, type SmartModel } from "@/utils/smart";
+import type { Server } from "@/utils/server";
 import type { Collection, Example, Settings, Verdict } from "@/utils/types";
 import { average, similarity } from "@/utils/vectors";
 
@@ -31,7 +32,14 @@ type EmbeddingLookup =
   | { status: "unreadable"; message: string };
 
 export default defineBackground(() => {
-  const engine = createEngine();
+  const getServer = () => storage.getItem<Server>("local:server");
+
+  const rawEngine = createEngine();
+  const engine = {
+    embedImage: async (url: string, thumbnail = false) => rawEngine.embedImage(url, thumbnail, await getServer()),
+    embedText: async (text: string) => rawEngine.embedText(text, await getServer()),
+    getStatus: rawEngine.getStatus,
+  };
 
   const getSettings = async (): Promise<Settings> => ({
     ...defaultSettings,
@@ -229,6 +237,16 @@ export default defineBackground(() => {
 
   onMessage("updateSettings", async ({ data }) => {
     await storage.setItem("local:settings", { ...await getSettings(), ...data });
+    notifyFilterChanged();
+  });
+
+  onMessage("getServer", getServer);
+
+  onMessage("setServer", async ({ data: server }) => {
+    if (server) await storage.setItem("local:server", server);
+    else await storage.removeItem("local:server");
+    // The server may use another variant than this device. The next image will tell.
+    await storage.removeItem("local:variant");
     notifyFilterChanged();
   });
 

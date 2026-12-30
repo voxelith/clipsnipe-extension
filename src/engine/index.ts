@@ -27,13 +27,13 @@ function createOffscreenEngine(): Engine {
   };
 
   return {
-    embedImage: async (url, thumbnail = false) => {
+    embedImage: async (url, thumbnail, server) => {
       await open();
-      return sendMessage('engineEmbedImage', { url, thumbnail });
+      return sendMessage('engineEmbedImage', { url, thumbnail, server });
     },
-    embedText: async text => {
+    embedText: async (text, server) => {
       await open();
-      return sendMessage('engineEmbedText', text);
+      return sendMessage('engineEmbedText', { text, server });
     },
     getStatus: async () => (
       await isOpen() ? sendMessage('engineStatus', undefined) : { state: 'idle' }

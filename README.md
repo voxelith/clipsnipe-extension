@@ -1,6 +1,6 @@
 # ClipSnipe
 
-A browser extension that hides images matching collections you define, using CLIP embeddings. Everything runs in the browser: images are never sent to a server.
+A browser extension that hides images matching collections you define, using CLIP embeddings. Everything runs in the browser: images are not sent to a server, unless you set up [your own](server/README.md).
 
 ## Using it
 
@@ -49,13 +49,17 @@ The classifier only judges images that already match a hide group. On its own it
 
 **Settings and backup** in the popup saves your collections, examples and settings to a JSON file, and restores them. Restoring returns the collections in the file to how they were, and keeps any others. The file holds small copies of the images you picked. The image cache and trained models are left out, because the extension rebuilds them.
 
+## Using a server
+
+The model runs on the device, in a Web Worker. For devices that are too slow, **Use my server** in the settings hands that part to a server you run. See [server/README.md](server/README.md). The password is stored on the device and is not part of backups.
+
 ## How it works
 
 ```
 content script       finds images near the screen, hides them until checked
   → background       looks up cached embeddings, scores them against collections
   → offscreen page   (Chrome only; Firefox starts the worker from its background page)
-  → clip-worker      downloads and resizes the image, runs CLIP on WebGPU or WASM
+  → clip-worker      downloads and resizes the image, runs CLIP on WebGPU or WASM (or asks your server)
 ```
 
 - Embeddings are cached in IndexedDB under a hash of the image URL, so changing a collection does not run the model again.

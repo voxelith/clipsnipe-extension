@@ -3,6 +3,7 @@ import { Button, Checkbox, Field, Input, Label } from '@headlessui/react';
 import { CheckIcon } from '@heroicons/react/16/solid';
 import { createBackup, parseBackup, restoreBackup } from '@/utils/backup';
 import { sendMessage } from '@/utils/messaging';
+import { checkServer, parseServerUrl, type Server } from '@/utils/server';
 import type { Settings } from '@/utils/types';
 
 const secondaryClass = "h-10 grow rounded-sm text-stone-200 border-2 border-stone-600 hover:border-emerald-400 cursor-pointer";
@@ -32,6 +33,74 @@ function Threshold({ label, hint, value, max, onChange }: ThresholdProps) {
       />
       <p className="text-xs text-stone-400">{hint}</p>
     </Field>
+  );
+}
+
+const textInputClass = "w-full h-10 px-2 rounded-sm bg-stone-800 border-2 border-stone-600 text-stone-200 focus:outline-none focus:border-emerald-400";
+
+function ServerSection() {
+  const [current, setCurrent] = useState<Server | null>(null);
+  const [url, setUrl] = useState("");
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    sendMessage("getServer", undefined).then(server => {
+      setCurrent(server);
+      setUrl(server?.url ?? "");
+      setPassword(server?.password ?? "");
+    });
+  }, []);
+
+  const apply = async (server: Server | null) => {
+    await sendMessage("setServer", server);
+    setCurrent(server);
+  };
+
+  const connect = async () => {
+    setMessage("Connecting…");
+    try {
+      const server = { url: parseServerUrl(url), password: password.trim() };
+      await checkServer(server);
+      await apply(server);
+      setUrl(server.url);
+      setMessage("Connected. Your server now does the work.");
+    } catch (error) {
+      setMessage((error as Error).message);
+    }
+  };
+
+  return (
+    <section className="space-y-2 border-t border-stone-600 pt-6">
+      <h2 className="text-xl text-emerald-500">Use my server</h2>
+      <p className="text-xs text-stone-400">
+        For slow devices. A small copy of each new image you see, and any words you add, go to a server you run. While it can't be reached, new images stay unchecked.
+      </p>
+      <form className="space-y-2" onSubmit={event => { event.preventDefault(); void connect(); }}>
+        <Input
+          type="text" inputMode="url" autoComplete="off" className={textInputClass}
+          aria-label="Server address" placeholder="https://clip.example.com"
+          value={url} onChange={event => setUrl(event.target.value)}
+        />
+        <Input
+          type="password" autoComplete="off" className={textInputClass}
+          aria-label="Server password" placeholder="Password"
+          value={password} onChange={event => setPassword(event.target.value)}
+        />
+        <div className="flex gap-2">
+          <Button type="submit" className={secondaryClass}>Connect</Button>
+          {current && (
+            <Button className={secondaryClass} onClick={async () => {
+              await apply(null);
+              setMessage("This device does the work again");
+            }}>
+              Stop using it
+            </Button>
+          )}
+        </div>
+      </form>
+      <p role="status" className="min-h-5 text-center text-sm text-emerald-300">{message}</p>
+    </section>
   );
 }
 
@@ -167,6 +236,7 @@ export default function App() {
         Clear image cache
       </Button>
       <p role="status" className="h-5 text-center text-sm text-emerald-300">{message}</p>
+      <ServerSection />
       <BackupSection onRestore={update} />
     </div>
   );

@@ -1,3 +1,4 @@
+import type { Server } from '@/utils/server';
 import type { EngineRequest, EngineStatus, ImageResult, WorkerInput, WorkerOutput } from './protocol';
 
 // The loaded model takes a few hundred MB, so free it when nothing needs it.
@@ -65,9 +66,9 @@ export function createEngineHost() {
   });
 
   return {
-    embedImage: (url: string, thumbnail = false) =>
-      send<ImageResult>({ type: 'embedImage', url, thumbnail }),
-    embedText: (text: string) => send<number[]>({ type: 'embedText', text }),
+    embedImage: (url: string, thumbnail: boolean, server: Server | null) =>
+      send<ImageResult>({ type: 'embedImage', url, thumbnail, server }),
+    embedText: (text: string, server: Server | null) => send<number[]>({ type: 'embedText', text, server }),
     getStatus: async () => status,
   };
 }

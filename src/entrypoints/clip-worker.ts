@@ -6,6 +6,7 @@ import {
   env,
 } from '@huggingface/transformers';
 import type { EngineStatus, ImageRequest, ImageResult, WorkerInput, WorkerOutput } from '@/engine/protocol';
+import { embedImagesOnServer, embedTextOnServer, type Server } from '@/utils/server';
 
 const MODEL = 'Xenova/clip-vit-base-patch32';
 const SIZE = 224;
@@ -18,6 +19,9 @@ const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const PREPARE_CONCURRENCY = 6;
 const MAX_BATCH = { webgpu: 8, wasm: 1 };
+/** Images per request to a server, which accepts up to 16. */
+const SERVER_BATCH = 8;
+const SERVER_REQUESTS = 3;
 /** After a failed model download, wait before trying again. */
 const LOAD_RETRY_MS = 15_000;
 
@@ -231,6 +235,60 @@ export default defineUnlistedScript(() => {
     void drain();
   });
 
+  // --- Server ---
+  // Images that arrive while requests are under way share the next one.
+
+  interface ServerJob {
+    server: Server;
+    dataUrl: string;
+    resolve: (result: ImageResult) => void;
+    reject: (error: unknown) => void;
+  }
+
+  let serverJobs: ServerJob[] = [];
+  let serverRequests = 0;
+
+  /** Runs a request to the server, and shows the user whether it worked. */
+  const withServerStatus = async <T>(request: Promise<T>): Promise<T> => {
+    try {
+      const result = await request;
+      setStatus({ state: 'ready', device: 'server' });
+      return result;
+    } catch (error) {
+      setStatus({ state: 'error', device: 'server', message: (error as Error).message });
+      throw error;
+    }
+  };
+
+  const drainServerJobs = async () => {
+    if (serverRequests >= SERVER_REQUESTS || serverJobs.length === 0) return;
+    serverRequests++;
+    const { server } = serverJobs[0];
+    const isSame = (job: ServerJob) => job.server.url === server.url && job.server.password === server.password;
+    const batch = serverJobs.filter(isSame).slice(0, SERVER_BATCH);
+    serverJobs = serverJobs.filter(job => !batch.includes(job));
+    try {
+      const { variant, vectors } = await withServerStatus(
+        embedImagesOnServer(server, batch.map(({ dataUrl }) => dataUrl.slice(dataUrl.indexOf(',') + 1))),
+      );
+      batch.forEach(({ resolve }, i) => {
+        const vector = vectors[i];
+        resolve(vector
+          ? { status: 'ok', vector, variant }
+          : { status: 'unreadable', message: 'Your server could not read the image' });
+      });
+    } catch (error) {
+      batch.forEach(job => job.reject(error));
+    }
+    serverRequests--;
+    void drainServerJobs();
+  };
+
+  const inferOnServer = (server: Server, dataUrl: string) => new Promise<ImageResult>((resolve, reject) => {
+    serverJobs.push({ server, dataUrl, resolve, reject });
+    void drainServerJobs();
+  });
+
   let preparing = 0;
   const waiting: Array<() => void> = [];
   const withPrepareSlot = async <T>(task: () => Promise<T>): Promise<T> => {
@@ -247,7 +305,7 @@ export default defineUnlistedScript(() => {
   };
 
   const embedImage = async (request: ImageRequest): Promise<ImageResult> => {
-    let prepared: { pixels: Float32Array; thumbnail?: string } | null;
+    let prepared: { pixels?: Float32Array; dataUrl?: string } | null;
     try {
       prepared = await withPrepareSlot(async () => {
         const bitmap = await readImage(request.url);
@@ -255,18 +313,24 @@ export default defineUnlistedScript(() => {
         const ctx = drawCropped(bitmap);
         bitmap.close();
         return {
-          pixels: toPixels(ctx),
-          thumbnail: request.thumbnail ? await toDataUrl(ctx) : undefined,
+          pixels: request.server ? undefined : toPixels(ctx),
+          dataUrl: request.server || request.thumbnail ? await toDataUrl(ctx) : undefined,
         };
       });
     } catch (error) {
       return { status: 'unreadable', message: String(error) };
     }
     if (prepared === null) return { status: 'skipped' };
-    return { status: 'ok', thumbnail: prepared.thumbnail, ...await infer(prepared.pixels) };
+    const thumbnail = request.thumbnail ? prepared.dataUrl : undefined;
+    if (request.server) {
+      const result = await inferOnServer(request.server, prepared.dataUrl!);
+      return result.status === 'ok' ? { ...result, thumbnail } : result;
+    }
+    return { status: 'ok', thumbnail, ...await infer(prepared.pixels!) };
   };
 
-  const embedText = async (input: string): Promise<number[]> => {
+  const embedText = async (input: string, server: Server | null): Promise<number[]> => {
+    if (server) return withServerStatus(embedTextOnServer(server, input));
     const { tokenizer, model } = await text.get();
     const { text_embeds } = await model(tokenizer(input, { padding: true, truncation: true }));
     return normalize(text_embeds.data as Float32Array);
@@ -274,7 +338,7 @@ export default defineUnlistedScript(() => {
 
   self.onmessage = async ({ data: { id, request } }: MessageEvent<WorkerInput>) => {
     try {
-      const result = request.type === 'embedImage' ? await embedImage(request) : await embedText(request.text);
+      const result = request.type === 'embedImage' ? await embedImage(request) : await embedText(request.text, request.server);
       post({ id, result });
     } catch (error) {
       post({ id, error: String((error as Error)?.message ?? error) });

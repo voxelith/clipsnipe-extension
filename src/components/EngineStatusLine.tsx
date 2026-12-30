@@ -3,11 +3,12 @@ import type { EngineStatus } from '@/engine/protocol';
 import { sendMessage } from '@/utils/messaging';
 
 function describe({ state, progress, device, message }: EngineStatus): string {
+  if (device === 'server' && state === 'ready') return 'Using your server';
   switch (state) {
     case 'idle': return 'Model loads when needed';
     case 'loading': return progress === undefined ? 'Loading model…' : `Loading model… ${Math.round(progress)}%`;
     case 'ready': return device ? `Model ready (${device === 'webgpu' ? 'GPU' : 'CPU'})` : 'Model ready';
-    case 'error': return `Model error: ${message}`;
+    case 'error': return device === 'server' ? `${message}` : `Model error: ${message}`;
   }
 }
 

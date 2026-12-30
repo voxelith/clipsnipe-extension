@@ -1,0 +1,16 @@
+{
+  "name": "clipsnipe-server",
+  "description": "Runs CLIP for the ClipSnipe extension, for devices that are too slow to do it themselves.",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node main.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2"
+  }
+}

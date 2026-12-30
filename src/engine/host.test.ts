@@ -21,7 +21,7 @@ afterEach(() => vi.useRealTimers());
 
 it('restarts a worker that stops responding', async () => {
   const engine = createEngineHost();
-  const stuck = engine.embedText('cat').catch(error => error.message);
+  const stuck = engine.embedText('cat', null).catch(error => error.message);
 
   await vi.advanceTimersByTimeAsync(80_000);
   FakeWorker.all[0].onmessage({ data: { status: { state: 'loading', progress: 50 } } });
@@ -32,7 +32,7 @@ it('restarts a worker that stops responding', async () => {
   expect(await stuck).toMatch(/stopped responding/);
   expect((await engine.getStatus()).state).toBe('error');
 
-  const retry = engine.embedText('cat');
+  const retry = engine.embedText('cat', null);
   const { id } = FakeWorker.all[1].posted[0];
   FakeWorker.all[1].onmessage({ data: { id, result: [1] } });
   expect(await retry).toEqual([1]);
@@ -40,7 +40,7 @@ it('restarts a worker that stops responding', async () => {
 
 it('frees the model when idle', async () => {
   const engine = createEngineHost();
-  const request = engine.embedText('cat');
+  const request = engine.embedText('cat', null);
   FakeWorker.all[0].onmessage({ data: { id: FakeWorker.all[0].posted[0].id, result: [1] } });
   await request;
   await vi.advanceTimersByTimeAsync(6 * 60_000);

@@ -71,14 +71,19 @@ editor. The `{}` button on a node shows its code and can turn it into a custom c
 
 ### Cymbals and gongs
 
-`Waveguide` is one feedback loop through 24 allpass filters of random length. They smear a
-hit into a wash with no separate harmonics to hear. The strike enters at ten points round the
-loop, because from one point it laps the loop as a clump and beats for the first second.
+`Waveguide` is one short feedback loop through 24 allpass filters of random length. They smear a
+hit into a wash. A short loop alone would ring with fixed tones, and a long one repeats audibly,
+so every allpass drifts slowly at random. **Drift** sets how far and **Drift rate** how fast.
+**Delay drift** adds a wandering delay line as well. The presets lock all three, because the
+learner's score prefers fixed tones.
 
 Between those stages the wave bends its own phase: its height sets its speed, so its slopes
 steepen as it travels. That is the bloom. **Bloom** sets how fast it builds. A hard stick is
 steep already and shimmers at once; a soft mallet has to climb there, and a tap never does.
-Each stage is a rotation, which cannot add energy, so no setting runs away.
+Each allpass is a rotation, which cannot add energy.
+
+A bloom is chaotic: a rounding error grows until two renders differ like two strikes of the
+same gong. An exported or live patch matches in spectrum, not sample for sample.
 
 `Comb` is a separate bank of twelve parallel combs that colours it. **Nesting** hides an allpass
 comb inside each, which bends its harmonics out of line, after Ahn and Dudas, "Musical
@@ -126,6 +131,11 @@ those plugin settings too, giving you pairs of plugin and synth settings.
   times faster than real time on one core. Only the spectral loss runs on a GPU if there is one.
 - **Many candidates.** Several starting points, some seeded by analysing the
   target, are trained together and thinned out along the way.
+- **Evolution where slopes fail.** Sliding a comb drags its teeth past the target's one by
+  one, and a loop that bends its own phase is chaotic. Patches with a `Comb` or `Waveguide`
+  (up to 60 learned values) use CMA-ES instead: render a cloud of settings, keep the better half,
+  reshape the cloud. For a waveguide it first learns the strike and bloom by brightness over
+  time alone, then keeps those and learns the rest.
 - **Pitch gets two methods.** A tiny change of frequency shifts the phase of every
   later sample, so its exact slope can mislead. Tables of frequencies marked `phase`
   have their slope measured across a finite, shrinking distance instead. For single
@@ -147,28 +157,24 @@ Default settings, 1.5 s, one seed. Distance starts at the best untrained candida
 | Orchestra hit | everything | 2.23 | 1.21 |
 | Acoustic snare | snap | 1.63 | 1.05 |
 | Electronic snare | snap | 2.51 | 1.73 |
-| Reverse cymbal | cymbal | 3.17 | 2.24 |
+| Reverse cymbal | cymbal, with the earlier `Plate` | 3.17 | 2.24 |
 
 The last two are poor matches. The presets are built around a strike and decay, so
 a swell needs a different patch.
 
-The cymbal, gong, conga and timbale presets come with settings learned from recordings,
-the first three from several strengths of hit at once. For cymbals and gongs the error is
-the average over semitone-wide bands from 60 Hz to 16 kHz at three moments, down to 50 dB
-below the loudest band. The learner does not see this measure.
+The cymbal, gong, conga and timbale presets come with settings learned from recordings. Share
+of energy between 1.5 and 10 kHz, at the strike and half a second later:
 
-| Preset | Hard hit | Softer hits | Previous version |
-|---|---|---|---|
-| Cymbal | 7.1 dB | 5.9 dB | 9.0 and 8.0 dB |
-| Gong | 6.5 dB | 6.3 and 4.9 dB | 11.2, 14.9 and 14.6 dB |
-
-Share of the gong's energy between 1.5 and 10 kHz, at the strike and half a second later:
-
-| | Real | Model |
+| Hit | Real | Preset |
 |---|---|---|
-| Hard | -23, then -8 dB | -27, then -7 dB |
-| Medium | -57, then -28 dB | -55, then -29 dB |
-| Soft | -68, then -68 dB | -71, then -66 dB |
+| Gong, 100% | -27, then -7 dB | -22, then -9 dB |
+| Gong, 55% | -57, then -27 dB | -42, then -25 dB |
+| Gong, 25% | -66, then -69 dB | -63, then -56 dB |
+| Cymbal, 100% | -7, then 0 dB | -3, then -2 dB |
+| Cymbal, 35% | -21, then -10 dB | -26, then -3 dB |
+
+The waveguide has no control over single partials, so it is not a close copy of one instrument.
+Averaged over semitone bands it is 9 to 16 dB off, where `Plate` was 5 to 7 dB.
 
 Measured on an earlier version:
 
@@ -180,8 +186,7 @@ Measured on an earlier version:
 ## Limits
 
 - Mono. Real-time playing happens in the browser; to play in a DAW, export.
-- `Plate` has about ten times as many modes as `Membrane`, so cymbals and gongs learn slowly:
-  the gong preset, three hits of 3 s, took about 13 minutes on 4 CPU cores.
+- Three gong hits of 3 s take about 2.5 minutes to learn on 4 CPU cores (100 steps).
 - An export is `.cmajor` source. Open it with the Cmajor plugin or tools, which can
   also build a VST3, AU or CLAP. Tables and modulation depths are fixed in the export.
 - The patch's structure is yours to choose; only its parameters are learned.

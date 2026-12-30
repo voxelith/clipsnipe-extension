@@ -40,9 +40,9 @@ export default function App() {
   };
 
   return (
-    <div className='bg-stone-900 w-xs select-none'>
+    <div className='bg-stone-900 w-xs select-none pointer-coarse:w-full pointer-coarse:h-dvh pointer-coarse:flex pointer-coarse:flex-col'>
       <h1 className='text-5xl text-emerald-200 font-extralight py-4 text-center'>Clip<span className='font-semibold text-emerald-400'>Snipe</span></h1>
-      <div className='p-2 h-80 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-none [&::-webkit-scrollbar-thumb]:rounded-xs [&::-webkit-scrollbar-thumb]:bg-stone-500'>
+      <div className='p-2 h-80 pointer-coarse:h-auto pointer-coarse:grow overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-none [&::-webkit-scrollbar-thumb]:rounded-xs [&::-webkit-scrollbar-thumb]:bg-stone-500'>
         <ul className='space-y-2'>
           {collections.map(collection => (
             <CollectionCard collection={collection} onChange={refresh} key={collection.id} />
@@ -74,7 +74,7 @@ export default function App() {
       <div className='flex items-start justify-between'>
         <EngineStatusLine />
         <button
-          className='shrink-0 px-3 py-2 text-xs text-emerald-200 underline cursor-pointer'
+          className='shrink-0 px-3 py-2 pointer-coarse:py-4 text-xs pointer-coarse:text-sm text-emerald-200 underline cursor-pointer'
           onClick={() => browser.runtime.openOptionsPage()}
         >
           Settings and backup

@@ -31,7 +31,13 @@ type EmbeddingLookup =
   | { status: "ok"; vector: ArrayLike<number> | null }
   | { status: "unreadable"; message: string };
 
-export default defineBackground(() => {
+export default defineBackground({
+  // Android may stop the background page at any time, and only restarts it if it is not persistent.
+  persistent: false,
+  main,
+});
+
+function main() {
   const getServer = () => storage.getItem<Server>("local:server");
 
   const rawEngine = createEngine();
@@ -327,4 +333,4 @@ export default defineBackground(() => {
     await db.examples.delete(id);
     notifyFilterChanged();
   });
-});
+}

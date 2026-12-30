@@ -60,6 +60,12 @@ function ServerSection() {
   const connect = async () => {
     setMessage("Connecting…");
     try {
+      // Firefox asks before an extension may send page content anywhere. This has to
+      // come first, because browsers only allow it right after a click.
+      if (import.meta.env.FIREFOX) {
+        const isAllowed = await browser.permissions.request({ data_collection: ["websiteContent"] } as any);
+        if (!isAllowed) throw new Error("Without this permission, images can't be sent to your server");
+      }
       const server = { url: parseServerUrl(url), password: password.trim() };
       await checkServer(server);
       await apply(server);
@@ -191,7 +197,7 @@ export default function App() {
   };
 
   return (
-    <div className='mx-auto flex flex-col items-stretch p-16 w-md space-y-6 select-none'>
+    <div className='mx-auto flex flex-col items-stretch p-6 sm:p-16 w-full max-w-md space-y-6 select-none'>
       <h1 className='text-5xl text-emerald-500 font-extralight text-center'>Settings</h1>
       <Threshold
         label="Image similarity"

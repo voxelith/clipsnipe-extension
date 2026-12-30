@@ -5,6 +5,8 @@ import type { EngineRequest, EngineStatus, ImageResult, WorkerInput, WorkerOutpu
 const IDLE_TIMEOUT_MS = 5 * 60_000;
 /** Working or downloading, the worker reports often. Silence means it is stuck. */
 const STALL_TIMEOUT_MS = 90_000;
+/** Firefox stops a background page after 30 s in which no browser API was used. */
+const KEEP_ALIVE_MS = 10_000;
 
 /**
  * Owns the CLIP worker. Runs in a context that is allowed to create workers:
@@ -14,12 +16,14 @@ export function createEngineHost() {
   let worker: Worker | null = null;
   let status: EngineStatus = { state: 'idle' };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
   let nextId = 0;
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
 
   const stop = (reason: string) => {
     worker?.terminate();
     worker = null;
+    clearInterval(keepAlive);
     pending.forEach(({ reject }) => reject(new Error(reason)));
     pending.clear();
   };
@@ -53,6 +57,10 @@ export function createEngineHost() {
       else request?.resolve(data.result);
       resetTimer();
     };
+    // Being stopped would lose the loaded model, or a download that is under way.
+    if (import.meta.env.FIREFOX) {
+      keepAlive = setInterval(() => { void browser.runtime.getPlatformInfo(); }, KEEP_ALIVE_MS);
+    }
     created.onerror = event => fail(event.message || 'The CLIP engine crashed');
     return created;
   };

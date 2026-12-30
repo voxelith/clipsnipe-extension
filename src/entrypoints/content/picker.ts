@@ -20,6 +20,8 @@ interface Label {
   isSaving: boolean;
 }
 
+/** What the stylesheet hides, unless it is being revealed. */
+const COVERED = ':is([data-csnipe="unknown"], [data-csnipe="blocked"]):not([data-csnipe-reveal])';
 const INVERT_KEY = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 
 async function addExample(collectionId: string, allow: boolean, url: string): Promise<string> {
@@ -50,7 +52,13 @@ function createToolbar(handlers: { onMode: (allow: boolean) => void, onDone: () 
     button[aria-pressed="true"] { color: #1c1917; font-weight: 600; }
     #hide[aria-pressed="true"] { background: #f87171; border-color: #f87171; }
     #allow[aria-pressed="true"] { background: #34d399; border-color: #34d399; }
-    span { min-width: 180px; max-width: 320px; }`;
+    span { min-width: 180px; max-width: 320px; }
+    @media (max-width: 480px) {
+      :host { left: 8px !important; right: 8px !important; transform: none !important; }
+      div { flex-wrap: wrap; }
+      span { order: -1; flex-basis: 100%; max-width: none; }
+      button { flex: 1; min-height: 44px; }
+    }`;
 
   const button = (id: string, text: string, onClick: () => void) => {
     const el = document.createElement('button');
@@ -83,12 +91,16 @@ let stopCurrent: (() => void) | null = null;
  * Lets the user label images on the page by clicking them, until they press
  * Done or Escape. Clicking a labelled image again removes its label. Holding
  * Ctrl, or Command on a Mac, swaps hiding and allowing.
+ *
+ * Hidden images show while the pointer is on them. Touch screens have no such
+ * thing, so there the first tap shows a hidden image and the next one labels it.
  */
 export function startPicker({ collectionId, allow: startWithAllow }: PickOptions) {
   stopCurrent?.();
 
   let allow = startWithAllow;
   let isInverted = false;
+  let isTouch = matchMedia('(hover: none)').matches;
   /** Labels from this session, by image URL. */
   const labels = new Map<string, Label>();
 
@@ -112,7 +124,9 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
     const hidden = all.filter(label => label.wanted === false).length;
     const isSaving = all.some(label => label.isSaving);
     toolbar.setMessage(allowed + hidden === 0 && !isSaving
-      ? `Click images. Hold ${INVERT_KEY} to ${allow ? 'hide' : 'allow'} instead.`
+      ? isTouch
+        ? 'Tap images. Tap a hidden one twice: first to see it.'
+        : `Click images. Hold ${INVERT_KEY} to ${allow ? 'hide' : 'allow'} instead.`
       : `${hidden} to hide, ${allowed} to allow${isSaving ? ' (saving…)' : ''}`);
   };
 
@@ -175,6 +189,8 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
     }
     setInverted(event.ctrlKey || event.metaKey);
   };
+  /** The page moved, so the frame around the image is in the wrong place. */
+  const onScroll = () => { highlight.hidden = true; };
   // The key may be released while another window has focus.
   const onBlur = () => setInverted(false);
 
@@ -193,6 +209,7 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('keyup', onKey, true);
     window.removeEventListener('blur', onBlur);
+    window.removeEventListener('scroll', onScroll, true);
     document.querySelectorAll(`[${LABEL_ATTRIBUTE}]`).forEach(el => el.removeAttribute(LABEL_ATTRIBUTE));
     stopCurrent = null;
   };
@@ -215,33 +232,43 @@ export function startPicker({ collectionId, allow: startWithAllow }: PickOptions
     return null;
   };
 
-  overlay.addEventListener('mousemove', event => {
-    setInverted(event.ctrlKey || event.metaKey);
-    const image = findImage(event);
-    reveal(image?.el ?? null);
-    highlight.hidden = image === null;
-    if (!image) return;
-    const rect = image.el.getBoundingClientRect();
+  const pointAt = (el: Element | null) => {
+    reveal(el);
+    highlight.hidden = el === null;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
     Object.assign(highlight.style, {
       top: `${rect.top}px`,
       left: `${rect.left}px`,
       width: `${rect.width}px`,
       height: `${rect.height}px`,
     });
+  };
+
+  overlay.addEventListener('pointerdown', event => { isTouch = event.pointerType === 'touch'; });
+  overlay.addEventListener('mousemove', event => {
+    // A tap also sends this, just before the click.
+    if (isTouch) return;
+    setInverted(event.ctrlKey || event.metaKey);
+    pointAt(findImage(event)?.el ?? null);
   });
-  overlay.addEventListener('mouseleave', () => {
-    reveal(null);
-    highlight.hidden = true;
-  });
+  overlay.addEventListener('mouseleave', () => { if (!isTouch) pointAt(null); });
   overlay.addEventListener('click', event => {
     const image = findImage(event);
-    if (image) toggleLabel(image.el, image.url, allow !== (event.ctrlKey || event.metaKey));
-    else toolbar.setMessage('No image there');
+    if (!image) {
+      toolbar.setMessage('No image there');
+      return;
+    }
+    const isCovered = image.el.matches(COVERED);
+    if (isTouch) pointAt(image.el);
+    if (isTouch && isCovered) toolbar.setMessage(`Tap again to ${allow ? 'allow' : 'hide'} it`);
+    else toggleLabel(image.el, image.url, allow !== (event.ctrlKey || event.metaKey));
   });
 
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('keyup', onKey, true);
   window.addEventListener('blur', onBlur);
+  window.addEventListener('scroll', onScroll, { capture: true, passive: true });
   document.documentElement.append(overlay, toolbar.host);
   stopCurrent = stop;
   showMode();

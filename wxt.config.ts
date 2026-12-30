@@ -19,6 +19,17 @@ export default defineConfig({
       'unlimitedStorage',
       ...(browser === 'firefox' ? [] : ['offscreen']),
     ],
+    ...(browser === 'firefox' && {
+      browser_specific_settings: {
+        gecko: {
+          id: 'clipsnipe@voxelith',
+          strict_min_version: '140.0',
+          // Images only leave the device if the user sets up a server, which asks first.
+          data_collection_permissions: { required: ['none'], optional: ['websiteContent'] },
+        },
+        gecko_android: { strict_min_version: '142.0' },
+      },
+    }),
     // Lets the CLIP worker download images from any site without CORS errors.
     host_permissions: ['<all_urls>'],
     content_security_policy: {

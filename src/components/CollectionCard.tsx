@@ -23,7 +23,7 @@ export interface CollectionCreateCardProps {
 }
 
 const inputClass = "bg-stone-900 border-stone-600 border-2 text-stone-200 text-sm rounded-sm focus:outline-none focus:border-emerald-400 block w-full p-2";
-const iconClass = "p-1.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cursor-pointer";
+const iconClass = "p-1.5 pointer-coarse:p-3.5 rounded-lg hover:bg-emerald-200 hover:text-stone-700 cursor-pointer";
 
 const typeLabels: Record<CollectionType, string> = {
   smart: "Smart (recommended)",
@@ -172,6 +172,29 @@ function TrainingStatus({ collection: { examples, isTrained } }: { collection: C
   return <p className="text-xs text-amber-200">Not trained yet: pick {needs}. Using grouped averages until then.</p>;
 }
 
+interface QuestionProps {
+  text: string;
+  action: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+/** Browser dialogs are unreliable in extension popups, above all on phones. */
+function Question({ text, action, onConfirm, onCancel }: QuestionProps) {
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => { card.current?.scrollIntoView({ block: "nearest" }); }, []);
+  const buttonClass = "grow h-9 pointer-coarse:h-11 rounded-sm border-2 cursor-pointer";
+  return (
+    <div ref={card} role="alertdialog" aria-label={text} className="p-2 space-y-2 text-sm text-stone-200">
+      <p>{text}</p>
+      <div className="flex gap-2">
+        <Button autoFocus className={`${buttonClass} border-stone-500 hover:border-emerald-400`} onClick={onCancel}>Cancel</Button>
+        <Button className={`${buttonClass} border-transparent bg-red-400 text-stone-900 hover:border-red-200`} onClick={onConfirm}>{action}</Button>
+      </div>
+    </div>
+  );
+}
+
 export default function CollectionCard({ collection, onChange }: CollectionCardProps) {
   const { id, enabled, examples, hide, allow, type, isTrained } = collection;
   const isGrouped = type === "hybrid" || type === "trained";
@@ -180,6 +203,8 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
   const [text, setText] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState<"turnOff" | "delete" | null>(null);
+  const name = collection.metadata.name || "Untitled";
 
   const run = async (action: () => Promise<unknown>) => {
     setIsBusy(true);
@@ -207,8 +232,7 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
   });
 
   const toggleEnabled = () => {
-    const name = collection.metadata.name || "Untitled";
-    if (enabled && !confirm(`Turn off "${name}"? The images it hides will show in all open tabs.`)) return;
+    setQuestion(null);
     run(() => sendMessage("updateCollection", { id, changes: { enabled: !enabled } }));
   };
 
@@ -220,13 +244,13 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
 
   return (
     <li className="w-full text-base text-emerald-200 bg-stone-700 border-transparent border-2 hover:border-stone-500 rounded-sm shadow-sm">
-      <div className="h-10 p-1 pl-2 flex flex-row items-center">
+      <div className="h-10 pointer-coarse:h-13 p-1 pl-2 flex flex-row items-center">
         <button
           className={`mr-2 grow min-w-0 truncate text-left cursor-pointer ${enabled ? "" : "opacity-50"}`}
           aria-expanded={isOpen}
           onClick={() => setIsOpen(!isOpen)}
         >
-          {collection.metadata.name || "Untitled"}
+          {name}
           <span className="ml-2 text-xs text-stone-400">{examples.length}</span>
         </button>
         <Button className={iconClass} title="Pick images to hide" onClick={() => pickImage(false)}>
@@ -238,12 +262,28 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
         <Button
           className={iconClass}
           title={enabled ? "Hiding matches. Click to turn off" : "Turned off. Click to hide matches"}
-          onClick={toggleEnabled}
+          onClick={() => (enabled ? setQuestion("turnOff") : toggleEnabled())}
         >
           {enabled ? <EyeSlashIcon className='size-4' /> : <EyeIcon className='size-4' />}
         </Button>
       </div>
       {error && <p className="px-2 pb-2 text-xs text-red-300">{error}</p>}
+      {question === "turnOff" && (
+        <Question
+          text={`Turn off "${name}"? The images it hides will show in all open tabs.`}
+          action="Turn off"
+          onConfirm={toggleEnabled}
+          onCancel={() => setQuestion(null)}
+        />
+      )}
+      {question === "delete" && (
+        <Question
+          text={`Delete "${name}"? This also deletes its examples.`}
+          action="Delete"
+          onConfirm={() => run(() => sendMessage("deleteCollection", id))}
+          onCancel={() => setQuestion(null)}
+        />
+      )}
       {isOpen && (
         <div className="p-2 pt-0 space-y-2">
           <form onSubmit={event => { event.preventDefault(); addText(); }}>
@@ -320,9 +360,7 @@ export default function CollectionCard({ collection, onChange }: CollectionCardP
                 onChange={type => run(() => sendMessage("updateCollection", { id, changes: { type } }))}
               />
             </details>
-            <Button className={iconClass} title="Delete collection" onClick={() => {
-              if (confirm(`Delete "${collection.metadata.name || "Untitled"}"?`)) run(() => sendMessage("deleteCollection", id));
-            }}>
+            <Button className={iconClass} title="Delete collection" onClick={() => setQuestion("delete")}>
               <TrashIcon className="size-4" />
             </Button>
           </div>
